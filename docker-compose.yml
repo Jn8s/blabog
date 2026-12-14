@@ -1,0 +1,17 @@
+services:
+  blabog:
+    build: .
+    image: blabog:latest
+    container_name: blabog-web
+    restart: unless-stopped
+    ports:
+      - "${BLABOG_PORT:-8080}:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      - COOKIE_SECURE=${COOKIE_SECURE:-0}
+      - OPERATOR_NAME=${OPERATOR_NAME:-}
+      - OPERATOR_STREET=${OPERATOR_STREET:-}
+      - OPERATOR_CITY=${OPERATOR_CITY:-}
+      - OPERATOR_EMAIL=${OPERATOR_EMAIL:-}
+      - SCHOOL_NAME=${SCHOOL_NAME:-}

@@ -1,0 +1,48 @@
+# Blåbog
+
+A small self-hosted yearbook ("blåbog") website for final-year classes. Every student and teacher has one page with a shared text and photos. Everyone who is logged in can read every page; only people an admin gives writing rights can write on a page, and nobody can edit their own page. The interface is in Danish, the legal texts (Impressum, Datenschutzerklärung) are in German with a Danish translation.
+
+Stack: Python (FastAPI, uvicorn, Pillow), SQLite, one static HTML file, Docker.
+
+## Run it locally
+
+```sh
+cp .env.example .env        # fill in the operator details for the Impressum
+mkdir -p data && sudo chown 10001 data
+docker compose up -d --build
+docker logs blabog-web | grep "admin login code"   # first admin code, also in data/admin-code.txt
+```
+
+Open http://localhost:8080 and log in with the admin code. Under **Redaktion → Tilføj deltagere** paste participants as `Navn;klasse`, one per line. `examples/participants.txt` has made-up example names to try it out. Classes are set in `CLASSES` at the top of `app.py`.
+
+## Run it on a server with HTTPS
+
+Point a domain at the server, set `DOMAIN` in `.env`, then:
+
+```sh
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+Caddy gets and renews the certificate by itself. Only ports 80 and 443 need to be open.
+
+## Configuration (`.env`)
+
+| Variable | Used for |
+| --- | --- |
+| `OPERATOR_NAME`, `OPERATOR_STREET`, `OPERATOR_CITY`, `OPERATOR_EMAIL` | Impressum and privacy policy |
+| `SCHOOL_NAME` | "not run by the school" notice |
+| `DOMAIN` | HTTPS setup (`docker-compose.prod.yml`) |
+| `BLABOG_PORT`, `COOKIE_SECURE` | local setup (`docker-compose.yml`) |
+
+The legal texts in `static/index.html` were written for one German school project. Have them checked before you use them for your own site.
+
+## Backups
+
+- `backup.sh`: local backup of the database and photos (keeps 7 days).
+- `deploy/backup-pull.sh`: pulls a backup from the server to another machine over SSH (keeps 4).
+
+Neither is scheduled by default; the comments at the top show a cron line. All data lives in `data/`, which is ignored by git and Docker.
+
+## License
+
+MIT, see `LICENSE`. Security problems: see `SECURITY.md`.

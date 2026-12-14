@@ -1,0 +1,7 @@
+# HTTPS in front of the Blåbog app. Caddy gets and renews a Let's Encrypt certificate by itself
+# as soon as the domain in .env (DOMAIN=...) points to this server. No access log is written.
+{$DOMAIN} {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy blabog:8000
+}

@@ -1,0 +1,50 @@
+# Production setup for the Hetzner server: Caddy (HTTPS) in front, the app only reachable through Caddy.
+# Start:  docker compose -f docker-compose.prod.yml up -d --build
+# Needs a .env file next to this one (copy .env.example) with at least DOMAIN=blabog.example.org
+services:
+  blabog:
+    build: .
+    image: blabog:latest
+    container_name: blabog-web
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+    environment:
+      - COOKIE_SECURE=1
+      - OPERATOR_NAME=${OPERATOR_NAME:-}
+      - OPERATOR_STREET=${OPERATOR_STREET:-}
+      - OPERATOR_CITY=${OPERATOR_CITY:-}
+      - OPERATOR_EMAIL=${OPERATOR_EMAIL:-}
+      - SCHOOL_NAME=${SCHOOL_NAME:-}
+    # trust X-Forwarded-For only from Caddy's fixed address, nobody else
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers",
+              "--forwarded-allow-ips", "172.30.0.10", "--no-access-log"]
+    networks:
+      web:
+        ipv4_address: 172.30.0.20
+  caddy:
+    image: caddy:2
+    container_name: blabog-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - DOMAIN=${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [blabog]
+    networks:
+      web:
+        ipv4_address: 172.30.0.10
+networks:
+  web:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+volumes:
+  caddy_data:
+  caddy_config:

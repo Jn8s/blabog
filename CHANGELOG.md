@@ -1,0 +1,34 @@
+# Changelog
+
+## Unreleased
+- Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.
+- README, `.env.example` and made-up example participants in `examples/participants.txt`.
+- Backup scripts take their paths from environment variables.
+- `.env` and `.git` are kept out of the Docker image.
+
+## 1.5
+- Inbox icon in the top bar with a badge: participants see the status of their write-access requests (Venter, Godkendt, Afvist); admins see open requests and reports.
+- Rettigheder dialog fits on phones.
+
+## 1.4
+- "Spørg om lov til at skrive" button on pages you can read but not write, with an optional message to the committee.
+- "Anmodninger" card in Redaktion to approve or reject write-access requests; approving gives the same right as the Rettigheder dialog.
+- Privacy texts (German and Danish) cover write requests.
+
+## 1.3
+- Reworked site and legal texts; full Danish translation of the privacy policy at `#databeskyttelse`.
+- `docker-compose.prod.yml` + `deploy/Caddyfile`: Caddy in front with automatic HTTPS, app only reachable through Caddy, secure cookies.
+- Login rate limit no longer trusts a client-supplied X-Forwarded-For header.
+- `deploy/backup-pull.sh`: pull backups from the web server to another machine over SSH.
+
+## 1.2
+- Emoji reactions on pages (names on hover, one per emoji per person, not part of the print export).
+- "Vælg alle i …" per class in the Rettigheder dialog.
+
+## 1.1
+- One shared page per person (one text field up to 6000 characters, up to 12 photos); everyone logged in reads every page; nobody edits their own page.
+- Writing rights per person, admin promote/demote, printable code cards, page lock with deadline, overview, content reports, export as one folder per person, unsaved-changes warning.
+- Only admins can delete photos. `backup.sh` for local backups.
+
+## 1.0
+- First prototype: personal login codes (stored hashed), messages and photos per class, admin area, photo re-encoding that strips EXIF/GPS, no tracking and no external content.
