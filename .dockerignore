@@ -1,4 +1,9 @@
 data
+backups
 .env
+.env.*
+!.env.example
 .git
 examples
+*.age
+__pycache__

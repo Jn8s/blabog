@@ -1,7 +1,28 @@
 # HTTPS in front of the Blåbog app. Caddy gets and renews a Let's Encrypt certificate by itself
-# as soon as the domain in .env (DOMAIN=...) points to this server. No access log is written.
+# as soon as the domain in .env (DOMAIN=...) points to this server, and redirects HTTP to HTTPS.
+# No access log is written (the privacy policy says accesses are not logged), so don't add a `log` directive.
+{
+	servers {
+		# slow or stalled clients can't hold connections open forever
+		timeouts {
+			read_header 10s
+			read_body 5m
+			write 5m
+			idle 2m
+		}
+	}
+}
+
 {$DOMAIN} {
 	encode zstd gzip
-	header Strict-Transport-Security "max-age=31536000"
+	# same limit as MAX_UPLOAD_BODY in app.py: bigger requests are cut off before they reach the app
+	request_body {
+		max_size 130MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+		-Via
+	}
 	reverse_proxy blabog:8000
 }

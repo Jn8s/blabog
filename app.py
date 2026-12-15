@@ -4,18 +4,24 @@ Everyone logged in can read every page. Only editors the admin assigns may chang
 nobody can edit their own page.
 
 Storage: SQLite database + photo folder in DATA_DIR (mounted volume).
-Login: one personal code per student, created by an admin.
+Login: one personal code per student, created by an admin. The main admin account is created and
+recovered with `python manage.py admin-code` (see manage.py); its code is never logged.
+Security notes for operators: SECURITY.md.
 """
-import csv, hashlib, html, io, json, os, re, secrets, sqlite3, time, zipfile
+import base64, csv, hashlib, hmac, html, io, ipaddress, json, os, re, secrets, sqlite3, tempfile, threading, time, zipfile
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
 
-VERSION = "1.5"
+VERSION = "1.6"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -23,13 +29,33 @@ DB = DATA / "blabog.db"
 CLASSES = ["24a", "24s", "24x", "24dem"]
 TEACHER = "lærer"
 GROUPS = CLASSES + [TEACHER]
-MAX_TEXT, MAX_PHOTOS, MAX_BYTES, MAX_SIDE = 6000, 12, 15_000_000, 2400
-SESSION_DAYS = 30
-COOKIE = "blabog_session"
+TMP = DATA / "tmp"  # upload spool + export files; TMPDIR points here in the container (see Dockerfile)
+MAX_TEXT, MAX_PHOTOS, MAX_SIDE = 6000, 12, 2400
+MAX_BYTES = 15_000_000           # one photo file
+MAX_PIXELS = 50_000_000          # decoded size limit (phone cameras are 12-50 MP); checked before decoding
+MAX_DIM = 12_000                 # longest side, checked before decoding
+MAX_UPLOAD_BODY = 130_000_000    # one page save (text + up to 12 photos); Caddy enforces the same
+MAX_JSON_BODY = 64_000           # every other request
+IMAGE_SLOTS = threading.BoundedSemaphore(2)  # at most 2 photos decoded at the same time
+# Sessions: absolute lifetime and idle timeout, shorter for admins. Changing admin rights ends a person's sessions.
+SESSION_TTL, SESSION_IDLE = 14 * 86400, 7 * 86400
+ADMIN_TTL, ADMIN_IDLE = 12 * 3600, 4 * 3600
 SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
+# Over HTTPS the __Host- prefix pins the cookie to this exact host (no Domain attribute, Path=/, Secure).
+COOKIE = "__Host-blabog_session" if SECURE else "blabog_session"
+# Failed logins: per client IP (IPv6 per /64 network), kept in the database so a restart doesn't reset them.
+# Only a keyed hash of the address is stored, and only for FAIL_WINDOW seconds (the privacy policy says 10 minutes).
+FAIL_WINDOW, FAIL_LIMIT = 600, 20
+FAIL_ALERT = 300                 # failed logins per hour across all addresses before a warning is logged
 ALPH = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+# BLABOG_SECRET: login codes are stored as HMAC-SHA256 with this key, so a stolen database or backup can't be
+# used to guess codes offline. Keep it in .env only (never in data/ or backups). See SECURITY.md.
+SECRET = os.environ.get("BLABOG_SECRET", "").strip().encode()
+if SECRET and len(SECRET) < 32:
+    raise SystemExit("BLABOG_SECRET is too short: use at least 32 characters, e.g. `openssl rand -hex 32`.")
 
-Image.MAX_IMAGE_PIXELS = 60_000_000
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+os.umask(0o077)  # database, photos and temp files are only readable by the app user
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -37,13 +63,24 @@ def now():
     return int(time.time())
 
 
+def _norm(code):
+    return re.sub(r"[^A-Z0-9]", "", str(code).upper()[:64]).encode()
+
+
+def legacy_hash(code):
+    """Hash used up to 1.5 (plain SHA-256). Still accepted at login and upgraded to h() on the next login."""
+    return hashlib.sha256(_norm(code)).hexdigest()
+
+
 def h(code):
-    return hashlib.sha256(re.sub(r"[^A-Z0-9]", "", code.upper()).encode()).hexdigest()
+    if not SECRET:
+        return legacy_hash(code)
+    return "v2$" + hmac.new(SECRET, _norm(code), hashlib.sha256).hexdigest()
 
 
-def new_code():
-    s = "".join(secrets.choice(ALPH) for _ in range(8))
-    return s[:4] + "-" + s[4:]
+def new_code(groups=2):
+    s = "".join(secrets.choice(ALPH) for _ in range(4 * groups))
+    return "-".join(s[i:i + 4] for i in range(0, len(s), 4))
 
 
 @contextmanager
@@ -51,6 +88,7 @@ def db():
     c = sqlite3.connect(DB, timeout=10)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys=ON")
+    c.execute("PRAGMA secure_delete=ON")  # deleted texts are overwritten in the file, not just unlinked
     try:
         yield c
         c.commit()
@@ -60,6 +98,15 @@ def db():
 
 def init():
     PHOTOS.mkdir(parents=True, exist_ok=True)
+    TMP.mkdir(parents=True, exist_ok=True)
+    for f in TMP.iterdir():  # leftovers from an interrupted export (older than an hour)
+        if f.is_file() and f.stat().st_mtime < time.time() - 3600:
+            f.unlink(missing_ok=True)
+    for d in (DATA, PHOTOS, TMP):
+        try:
+            d.chmod(0o700)
+        except OSError:
+            pass
     with db() as c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript("""
@@ -84,7 +131,19 @@ def init():
           requester_id INTEGER REFERENCES students(id) ON DELETE CASCADE, student_id INTEGER REFERENCES students(id) ON DELETE CASCADE,
           note TEXT NOT NULL DEFAULT '', created INTEGER, status TEXT NOT NULL DEFAULT 'open', decided INTEGER,
           decided_by INTEGER REFERENCES students(id) ON DELETE SET NULL);
+        CREATE TABLE IF NOT EXISTS login_fails(key TEXT NOT NULL, ts INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS login_fails_key ON login_fails(key, ts);
         """)
+        # 1.5 -> 1.6: sessions get a start time, last activity and the admin flag they were made with.
+        # Old 30-day sessions are dropped, so everybody logs in once more after the update.
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
+        if "created" not in cols:
+            c.execute("DELETE FROM sessions")
+            for col in ("created", "seen", "admin"):
+                c.execute(f"ALTER TABLE sessions ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+            for f in PHOTOS.glob("*.jpg"):  # files written before 1.6 were world-readable inside the volume
+                f.chmod(0o600)
+            print("*** 1.6 migration: old sessions ended, photo permissions tightened ***", flush=True)
         # v1.0 -> v1.1: the old one-message-per-author texts are dropped (v1.1 page model).
         if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='photos'").fetchone():
@@ -93,14 +152,39 @@ def init():
                 c.execute("DROP TABLE photos")
             c.execute("DROP TABLE messages")
             print("*** v1.1 migration: old v1.0 texts and photos removed ***", flush=True)
-        if not c.execute("SELECT 1 FROM students WHERE admin=1").fetchone():
-            code = new_code()
+        # The main admin is no longer created here: its code used to be printed to the container log and saved
+        # in data/admin-code.txt. The operator now runs `manage.py admin-code`, which prints the code only to
+        # their own terminal (see README). The same command recovers a lost admin code.
+        if not c.execute("SELECT 1 FROM students WHERE cls='admin'").fetchone():
+            print("*** No main admin yet. Create it with: "
+                  "docker compose exec blabog python manage.py admin-code ***", flush=True)
+    if ADMIN_FILE.exists():  # left over from 1.5 or earlier: keep it private until the admin has logged in
+        try:
+            ADMIN_FILE.chmod(0o600)
+        except OSError:
+            pass
+        print("*** data/admin-code.txt (old setup) is deleted after the next main admin login ***", flush=True)
+    if not SECRET:
+        print("*** WARNING: BLABOG_SECRET is not set. Login codes are stored as plain SHA-256. "
+              "Set it in .env for anything reachable from the internet (see SECURITY.md). ***", flush=True)
+
+
+def create_or_reset_main_admin():
+    """Used by manage.py: create the main admin or give it a new 16-character code. Ends its sessions."""
+    code = new_code(4)
+    with db() as c:
+        r = c.execute("SELECT id FROM students WHERE cls='admin'").fetchone()
+        if r:
+            c.execute("UPDATE students SET code_hash=?, admin=1 WHERE id=?", (h(code), r["id"]))
+            c.execute("DELETE FROM sessions WHERE student_id=?", (r["id"],))
+        else:
             c.execute("INSERT INTO students(name,cls,code_hash,admin,created) VALUES(?,?,?,1,?)",
                       ("Admin", "admin", h(code), now()))
-            (DATA / "admin-code.txt").write_text(code + "\n")
-            print(f"*** First admin login code: {code} (also saved in data/admin-code.txt) ***", flush=True)
+    ADMIN_FILE.unlink(missing_ok=True)
+    return code
 
 
+ADMIN_FILE = DATA / "admin-code.txt"
 init()
 
 # ---------- settings / edit deadline ----------
@@ -117,41 +201,85 @@ def lock_state(c):
 
 
 # ---------- auth ----------
-FAILS = {}
+def _tok(t):
+    return hashlib.sha256(t.encode()).hexdigest()
 
 
 def user(req: Request, admin=False):
     t = req.cookies.get(COOKIE)
     if not t:
         raise HTTPException(401, "Log ind først.")
+    tok, t_now = _tok(t), now()
     with db() as c:
-        r = c.execute("SELECT s.* FROM sessions x JOIN students s ON s.id=x.student_id WHERE x.token=? AND x.expires>?",
-                      (hashlib.sha256(t.encode()).hexdigest(), now())).fetchone()
+        r = c.execute("""SELECT s.*, x.created s_created, x.seen s_seen, x.admin s_admin FROM sessions x
+            JOIN students s ON s.id=x.student_id WHERE x.token=?""", (tok,)).fetchone()
+        if r:
+            ttl, idle = (ADMIN_TTL, ADMIN_IDLE) if r["admin"] else (SESSION_TTL, SESSION_IDLE)
+            # a session also ends when the person's admin rights changed after it was created
+            if (t_now > r["s_created"] + ttl or t_now > r["s_seen"] + idle or bool(r["s_admin"]) != bool(r["admin"])):
+                c.execute("DELETE FROM sessions WHERE token=?", (tok,))
+                r = None
+            elif t_now - r["s_seen"] > 300:
+                c.execute("UPDATE sessions SET seen=? WHERE token=?", (t_now, tok))
     if not r:
         raise HTTPException(401, "Log ind igen.")
     if admin and not r["admin"]:
         raise HTTPException(403, "Kun for redaktionen.")
-    return dict(r)
+    return {k: r[k] for k in r.keys() if not k.startswith("s_")}
+
+
+def client_key(req: Request):
+    """Keyed hash of the client address for login throttling. IPv6 is grouped per /64 (one household or
+    server usually owns a whole /64). uvicorn only takes the address from X-Forwarded-For when the request
+    comes from a trusted proxy (--forwarded-allow-ips), so clients can't pick their own key."""
+    ip = req.client.host if req.client else "?"
+    try:
+        a = ipaddress.ip_address(ip)
+        if a.version == 6 and a.ipv4_mapped:
+            ip = str(a.ipv4_mapped)
+        elif a.version == 6:
+            ip = str(ipaddress.ip_network(f"{a}/64", strict=False))
+    except ValueError:
+        pass
+    return hmac.new(SECRET or b"blabog-login-throttle", ip.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+_last_alert = [0]
 
 
 @app.post("/api/login")
 async def login(req: Request, resp: Response):
-    # uvicorn only rewrites client.host from X-Forwarded-For for trusted proxies (--forwarded-allow-ips),
-    # so a client cannot dodge the rate limit by sending its own header.
-    ip = req.client.host if req.client else "?"
-    f = [t for t in FAILS.get(ip, []) if t > now() - 600]
-    if len(f) >= 10:
-        raise HTTPException(429, "For mange forsøg. Vent 10 minutter.")
-    body = await req.json()
+    key, t_now = client_key(req), now()
     with db() as c:
-        r = c.execute("SELECT id FROM students WHERE code_hash=?", (h(str(body.get("code", ""))),)).fetchone()
+        c.execute("DELETE FROM login_fails WHERE ts<=?", (t_now - FAIL_WINDOW,))
+        if c.execute("SELECT COUNT(*) FROM login_fails WHERE key=?", (key,)).fetchone()[0] >= FAIL_LIMIT:
+            raise HTTPException(429, "For mange forsøg. Vent 10 minutter.")
+    try:
+        body = await req.json()
+        code = str(body.get("code", ""))[:64]
+    except Exception:
+        raise HTTPException(400, "Ugyldige data.")
+    with db() as c:
+        r = c.execute("SELECT id,cls,admin,code_hash FROM students WHERE code_hash IN (?,?)",
+                      (h(code), legacy_hash(code))).fetchone()
         if not r:
-            FAILS[ip] = f + [now()]
+            c.execute("INSERT INTO login_fails VALUES(?,?)", (key, t_now))
+            total = c.execute("SELECT COUNT(*) FROM login_fails").fetchone()[0]
+            if total >= FAIL_ALERT * FAIL_WINDOW // 3600 and t_now - _last_alert[0] > 600:
+                _last_alert[0] = t_now
+                print(f"*** WARNING: {total} failed logins in the last {FAIL_WINDOW // 60} minutes "
+                      "(possible code guessing from many addresses) ***", flush=True)
             raise HTTPException(401, "Koden er forkert.")
+        if r["code_hash"] != h(code):  # 1.5 hash -> keyed hash, no new code needed
+            c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), r["id"]))
         tok = secrets.token_urlsafe(32)
-        c.execute("DELETE FROM sessions WHERE expires<?", (now(),))
-        c.execute("INSERT INTO sessions VALUES(?,?,?)", (hashlib.sha256(tok.encode()).hexdigest(), r["id"], now() + SESSION_DAYS * 86400))
-    resp.set_cookie(COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict", secure=SECURE)
+        ttl = ADMIN_TTL if r["admin"] else SESSION_TTL
+        c.execute("DELETE FROM sessions WHERE expires<?", (t_now,))
+        c.execute("INSERT INTO sessions(token,student_id,expires,created,seen,admin) VALUES(?,?,?,?,?,?)",
+                  (_tok(tok), r["id"], t_now + ttl, t_now, t_now, 1 if r["admin"] else 0))
+    if r["cls"] == "admin":
+        ADMIN_FILE.unlink(missing_ok=True)  # old bootstrap file: no longer needed once the admin got in
+    resp.set_cookie(COOKIE, tok, max_age=ttl, path="/", httponly=True, samesite="strict", secure=SECURE)
     return {"ok": True}
 
 
@@ -160,8 +288,8 @@ def logout(req: Request, resp: Response):
     t = req.cookies.get(COOKIE)
     if t:
         with db() as c:
-            c.execute("DELETE FROM sessions WHERE token=?", (hashlib.sha256(t.encode()).hexdigest(),))
-    resp.delete_cookie(COOKIE)
+            c.execute("DELETE FROM sessions WHERE token=?", (_tok(t),))
+    resp.delete_cookie(COOKIE, path="/", httponly=True, samesite="strict", secure=SECURE)
     return {"ok": True}
 
 
@@ -329,26 +457,38 @@ async def report_page(sid: int, req: Request):
     return {"ok": True}
 
 
-def save_photo(data: bytes) -> str:
-    if len(data) > MAX_BYTES:
+def save_photo(f: UploadFile) -> str:
+    """Check and re-encode one uploaded photo. Runs in a worker thread (never on the event loop), and at most
+    two run at the same time, so large photos can't stall the site or use up the memory."""
+    src = f.file
+    src.seek(0, 2)
+    size = src.tell()
+    src.seek(0)
+    if size > MAX_BYTES:
         raise HTTPException(400, "Et billede er større end 15 MB.")
-    try:
-        im = Image.open(io.BytesIO(data))
-        if im.format not in ("JPEG", "PNG", "WEBP", "MPO"):
-            raise HTTPException(400, "Kun JPG, PNG eller WebP.")
-        im = ImageOps.exif_transpose(im)
-        im.thumbnail((MAX_SIDE, MAX_SIDE))
-        if im.mode not in ("RGB", "L"):
-            bg = Image.new("RGB", im.size, "white")
-            bg.paste(im, mask=im.convert("RGBA").split()[-1])
-            im = bg
-        name = secrets.token_hex(16) + ".jpg"
-        im.convert("RGB").save(PHOTOS / name, "JPEG", quality=88)  # re-encode drops EXIF/GPS
-        return name
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(400, "Billedet kunne ikke læses.")
+    with IMAGE_SLOTS:
+        try:
+            # only these decoders are allowed to look at the file at all
+            im = Image.open(src, formats=["JPEG", "MPO", "PNG", "WEBP"])
+            w, ht = im.size
+            if w < 1 or ht < 1 or w * ht > MAX_PIXELS or max(w, ht) > MAX_DIM:
+                raise HTTPException(400, "Billedet har for mange pixels (højst 50 megapixel).")
+            if im.format in ("JPEG", "MPO"):  # decode JPEGs at reduced size where possible (saves memory)
+                k = min(1.0, MAX_SIDE / max(w, ht))
+                im.draft("RGB", (max(1, int(w * k)), max(1, int(ht * k))))
+            im = ImageOps.exif_transpose(im)
+            im.thumbnail((MAX_SIDE, MAX_SIDE))
+            if im.mode not in ("RGB", "L"):
+                bg = Image.new("RGB", im.size, "white")
+                bg.paste(im, mask=im.convert("RGBA").split()[-1])
+                im = bg
+            name = secrets.token_hex(16) + ".jpg"
+            im.convert("RGB").save(PHOTOS / name, "JPEG", quality=88)  # re-encode drops EXIF/GPS
+            return name
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(400, "Billedet kunne ikke læses. Kun JPG, PNG eller WebP.")
 
 
 def drop_files(c, where, args):
@@ -387,7 +527,14 @@ async def save_page(sid: int, req: Request, text: str = Form(""), version: int =
         raise HTTPException(400, f"Højst {MAX_PHOTOS} billeder pr. side.")
     if (keep_ids or files) and consent_photos != "1":
         raise HTTPException(400, "Bekræft, at alle på billederne har sagt ja.")
-    names = [save_photo(await f.read()) for f in files]
+    names = []
+    try:
+        for f in files:
+            names.append(await run_in_threadpool(save_photo, f))
+    except Exception:
+        for n in names:
+            (PHOTOS / n).unlink(missing_ok=True)
+        raise
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT version FROM pages WHERE student_id=?", (sid,)).fetchone()
@@ -536,7 +683,20 @@ async def set_admin(sid: int, req: Request):
         if not make and sid == u["id"]:
             raise HTTPException(400, "Du kan ikke fjerne dine egne admin-rettigheder.")
         c.execute("UPDATE students SET admin=? WHERE id=?", (1 if make else 0, sid))
+        # promoted: log in again to get a (shorter) admin session; demoted: lose admin access right away
+        c.execute("DELETE FROM sessions WHERE student_id=?", (sid,))
     return {"ok": True, "admin": make}
+
+
+@app.post("/api/admin/logout-all")
+def logout_all(req: Request):
+    """Emergency button: end every session except the one of the admin who presses it."""
+    u = user(req, admin=True)
+    tok = _tok(req.cookies.get(COOKIE, ""))
+    with db() as c:
+        n = c.execute("DELETE FROM sessions WHERE token!=?", (tok,)).rowcount
+    print(f"*** admin {u['id']} ended all other sessions ({n}) ***", flush=True)
+    return {"ok": True, "ended": n}
 
 
 @app.post("/api/admin/students")
@@ -591,31 +751,37 @@ def delete_student(sid: int, req: Request):
 
 @app.get("/api/admin/export")
 def export(req: Request):
+    """Print export: names, classes, texts and photos. Written to a temporary file (not built in memory),
+    streamed to the admin and deleted right after."""
     user(req, admin=True)
-    buf = io.BytesIO()
-    with db() as c, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        sheet = io.StringIO()
-        w = csv.writer(sheet, delimiter=";")
-        w.writerow(["navn", "klasse", "tekst", "billeder", "skrevet_af", "sidst_rettet"])
-        rows = c.execute("""SELECT s.id,s.name,s.cls,p.text,p.updated FROM students s JOIN pages p ON p.student_id=s.id
-            WHERE s.cls!='admin' ORDER BY s.cls,s.name""").fetchall()
-        for r in rows:
-            safe = re.sub(r"[^\w -]", "", r["name"]).strip() or f"elev-{r['id']}"
-            folder = f"{r['cls']}/{safe}-{r['id']}"
-            files = []
-            for i, p in enumerate(c.execute("SELECT file FROM page_photos WHERE student_id=? ORDER BY pos", (r["id"],)), 1):
-                arc = f"{folder}/billede-{i}.jpg"
-                z.write(PHOTOS / p["file"], arc)
-                files.append(arc)
-            eds = ", ".join(x[0] for x in c.execute(
-                "SELECT s.name FROM editors e JOIN students s ON s.id=e.editor_id WHERE e.student_id=? ORDER BY s.name", (r["id"],)))
-            z.writestr(f"{folder}/tekst.txt", f"{r['name']} ({r['cls']})\n\n{r['text']}\n")
-            w.writerow([r["name"], r["cls"], r["text"], " ".join(files), eds,
-                        time.strftime("%Y-%m-%d %H:%M", time.localtime(r["updated"])) if r["updated"] else ""])
-        z.writestr("oversigt.csv", "\ufeff" + sheet.getvalue())
-    buf.seek(0)
-    return StreamingResponse(buf, media_type="application/zip",
-                             headers={"Content-Disposition": f'attachment; filename="blabog-export-{time.strftime("%Y%m%d")}.zip"'})
+    fd, tmp = tempfile.mkstemp(prefix="export-", suffix=".zip", dir=TMP)
+    os.close(fd)
+    try:
+        with db() as c, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            sheet = io.StringIO()
+            w = csv.writer(sheet, delimiter=";")
+            w.writerow(["navn", "klasse", "tekst", "billeder", "skrevet_af", "sidst_rettet"])
+            rows = c.execute("""SELECT s.id,s.name,s.cls,p.text,p.updated FROM students s JOIN pages p ON p.student_id=s.id
+                WHERE s.cls!='admin' ORDER BY s.cls,s.name""").fetchall()
+            for r in rows:
+                safe = re.sub(r"[^\w -]", "", r["name"]).strip() or f"elev-{r['id']}"
+                folder = f"{r['cls']}/{safe}-{r['id']}"
+                files = []
+                for i, p in enumerate(c.execute("SELECT file FROM page_photos WHERE student_id=? ORDER BY pos", (r["id"],)), 1):
+                    arc = f"{folder}/billede-{i}.jpg"
+                    z.write(PHOTOS / p["file"], arc, compress_type=zipfile.ZIP_STORED)  # JPEGs don't compress
+                    files.append(arc)
+                eds = ", ".join(x[0] for x in c.execute(
+                    "SELECT s.name FROM editors e JOIN students s ON s.id=e.editor_id WHERE e.student_id=? ORDER BY s.name", (r["id"],)))
+                z.writestr(f"{folder}/tekst.txt", f"{r['name']} ({r['cls']})\n\n{r['text']}\n")
+                w.writerow([r["name"], r["cls"], r["text"], " ".join(files), eds,
+                            time.strftime("%Y-%m-%d %H:%M", time.localtime(r["updated"])) if r["updated"] else ""])
+            z.writestr("oversigt.csv", "\ufeff" + sheet.getvalue())
+    except Exception:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return FileResponse(tmp, media_type="application/zip", filename=f"blabog-export-{time.strftime('%Y%m%d')}.zip",
+                        headers={"Cache-Control": "no-store"}, background=BackgroundTask(Path(tmp).unlink, missing_ok=True))
 
 
 @app.post("/api/admin/wipe")
@@ -638,16 +804,6 @@ async def wipe(req: Request):
     return {"ok": True}
 
 
-@app.middleware("http")
-async def headers(req: Request, call_next):
-    r = await call_next(req)
-    r.headers["X-Content-Type-Options"] = "nosniff"
-    r.headers["Referrer-Policy"] = "no-referrer"
-    r.headers["X-Frame-Options"] = "DENY"
-    r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
-    return r
-
-
 # Operator and school details for the Impressum and privacy texts. Set them in .env (see .env.example);
 # the repository only holds placeholders.
 SITE = {
@@ -657,9 +813,25 @@ SITE = {
     "OPERATOR_EMAIL": (os.environ.get("OPERATOR_EMAIL") or "blabog@example.org"),
     "SCHOOL_NAME": (os.environ.get("SCHOOL_NAME") or "Musterschule"),
 }
-_INDEX = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+_INDEX = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8").replace("\r\n", "\n")
 for _k, _v in SITE.items():
     _INDEX = _INDEX.replace("{{" + _k + "}}", html.escape(_v))
+# The page has one inline <script>. Instead of allowing every inline script ('unsafe-inline'), the CSP allows
+# exactly this one by its SHA-256 hash, so injected markup can't run scripts.
+_SCRIPTS = re.findall(r"<script>(.*?)</script>", _INDEX, re.S)
+_SCRIPT_SRC = " ".join("'sha256-%s'" % base64.b64encode(hashlib.sha256(x.encode()).digest()).decode() for x in _SCRIPTS)
+CSP = ("default-src 'self'; script-src 'self' " + _SCRIPT_SRC + "; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+       "form-action 'self'; frame-ancestors 'none'")
+SECURITY_HEADERS = [
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"x-frame-options", b"DENY"),
+    (b"content-security-policy", CSP.encode()),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+    (b"cross-origin-resource-policy", b"same-origin"),
+]
 
 
 @app.get("/", include_in_schema=False)
@@ -669,3 +841,83 @@ def index():
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")
+
+
+# ---------- request guard: CSRF check, body size limits, security headers ----------
+class _TooLarge(Exception):
+    pass
+
+
+PAGE_SAVE = re.compile(r"^/api/pages/\d+$")
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def same_origin(hd: Headers):
+    """Requests that change something must come from our own page: the browser says so in Sec-Fetch-Site and
+    Origin, and our page adds X-Blabog: 1, which another site can't add without a CORS preflight we never allow.
+    This is on top of the SameSite=Strict cookie."""
+    if hd.get("x-blabog") != "1":
+        return False
+    if hd.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        return False
+    origin = hd.get("origin")
+    if origin is not None and urlsplit(origin).netloc.lower() != hd.get("host", "").lower():
+        return False
+    return True
+
+
+class Guard:
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.inner(scope, receive, send)
+        path, method, hd = scope["path"], scope["method"], Headers(scope=scope)
+        api = path.startswith("/api/")
+        started = False
+
+        async def send_headers(msg):
+            nonlocal started
+            if msg["type"] == "http.response.start":
+                started = True
+                headers = [(k, v) for k, v in msg.get("headers", []) if k.lower() not in dict(SECURITY_HEADERS)]
+                headers += SECURITY_HEADERS
+                if api and not any(k.lower() == b"cache-control" for k, _ in headers):
+                    headers.append((b"cache-control", b"no-store"))  # private data stays out of caches
+                msg = {**msg, "headers": headers}
+            await send(msg)
+
+        async def reply(status, detail):
+            body = json.dumps({"detail": detail}).encode()
+            await send_headers({"type": "http.response.start", "status": status,
+                                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+            await send({"type": "http.response.body", "body": body})
+
+        if api and method not in SAFE_METHODS and not same_origin(hd):
+            return await reply(403, "Anmodningen blev afvist. Genindlæs siden og prøv igen.")
+        limit = MAX_UPLOAD_BODY if method == "PUT" and PAGE_SAVE.match(path) else MAX_JSON_BODY
+        too_big = "Det er for meget på én gang. Gem med færre eller mindre billeder ad gangen."
+        cl = hd.get("content-length")
+        if cl is not None and (not cl.isdigit() or int(cl) > limit):
+            return await reply(413, too_big)
+        seen = 0
+
+        async def limited_receive():
+            nonlocal seen
+            msg = await receive()
+            if msg["type"] == "http.request":
+                seen += len(msg.get("body", b""))
+                if seen > limit:
+                    raise _TooLarge()
+            return msg
+
+        try:
+            await self.inner(scope, limited_receive, send_headers)
+        except _TooLarge:
+            if not started:
+                await reply(413, too_big)
+
+
+app = Guard(app)
+

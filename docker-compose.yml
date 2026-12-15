@@ -1,3 +1,7 @@
+# LOCAL / TESTING ONLY: plain HTTP, no TLS. Never forward this port to the internet; for anything reachable
+# from outside use docker-compose.prod.yml (Caddy + HTTPS).
+# By default the app only listens on 127.0.0.1 (this computer). To reach it from your home network or
+# Tailscale, set BLABOG_BIND in .env to that interface's address (or 0.0.0.0 for all interfaces).
 services:
   blabog:
     build: .
@@ -5,13 +9,16 @@ services:
     container_name: blabog-web
     restart: unless-stopped
     ports:
-      - "${BLABOG_PORT:-8080}:8000"
+      - "${BLABOG_BIND:-127.0.0.1}:${BLABOG_PORT:-8080}:8000"
     volumes:
       - ./data:/data
     environment:
       - COOKIE_SECURE=${COOKIE_SECURE:-0}
+      - BLABOG_SECRET=${BLABOG_SECRET:-}
       - OPERATOR_NAME=${OPERATOR_NAME:-}
       - OPERATOR_STREET=${OPERATOR_STREET:-}
       - OPERATOR_CITY=${OPERATOR_CITY:-}
       - OPERATOR_EMAIL=${OPERATOR_EMAIL:-}
       - SCHOOL_NAME=${SCHOOL_NAME:-}
+    logging:
+      options: {max-size: "5m", max-file: "2"}

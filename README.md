@@ -7,23 +7,24 @@ Stack: Python (FastAPI, uvicorn, Pillow), SQLite, one static HTML file, Docker.
 ## Run it locally
 
 ```sh
-cp .env.example .env        # fill in the operator details for the Impressum
-mkdir -p data && sudo chown 10001 data
+cp .env.example .env && chmod 600 .env   # fill in the operator details; BLABOG_SECRET=$(openssl rand -hex 32)
+mkdir -p data && sudo chown 10001 data && sudo chmod 700 data
 docker compose up -d --build
-docker logs blabog-web | grep "admin login code"   # first admin code, also in data/admin-code.txt
+docker compose exec blabog python manage.py admin-code   # prints the main admin code once, to this terminal
 ```
 
-Open http://localhost:8080 and log in with the admin code. Under **Redaktion → Tilføj deltagere** paste participants as `Navn;klasse`, one per line. `examples/participants.txt` has made-up example names to try it out. Classes are set in `CLASSES` at the top of `app.py`.
+Open http://localhost:8080 and log in with the admin code. The local setup is plain HTTP and only listens on this computer; set `BLABOG_BIND` in `.env` to reach it from your home network, but never expose it to the internet. Under **Redaktion → Tilføj deltagere** paste participants as `Navn;klasse`, one per line. `examples/participants.txt` has made-up example names to try it out. Classes are set in `CLASSES` at the top of `app.py`.
 
 ## Run it on a server with HTTPS
 
-Point a domain at the server, set `DOMAIN` in `.env`, then:
+Point a domain at the server, set `DOMAIN` and `BLABOG_SECRET` in `.env`, then:
 
 ```sh
 docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml exec blabog python manage.py admin-code
 ```
 
-Caddy gets and renews the certificate by itself. Only ports 80 and 443 need to be open.
+Caddy gets and renews the certificate by itself. Only ports 80 and 443 (and 22 for SSH) need to be open. Read `SECURITY.md` before going live: it covers the secret, sessions, login limits, encrypted backups and restore.
 
 ## Configuration (`.env`)
 
@@ -31,17 +32,21 @@ Caddy gets and renews the certificate by itself. Only ports 80 and 443 need to b
 | --- | --- |
 | `OPERATOR_NAME`, `OPERATOR_STREET`, `OPERATOR_CITY`, `OPERATOR_EMAIL` | Impressum and privacy policy |
 | `SCHOOL_NAME` | "not run by the school" notice |
+| `BLABOG_SECRET` | key for storing login codes (required in production, see `SECURITY.md`) |
 | `DOMAIN` | HTTPS setup (`docker-compose.prod.yml`) |
-| `BLABOG_PORT`, `COOKIE_SECURE` | local setup (`docker-compose.yml`) |
+| `BLABOG_BIND`, `BLABOG_PORT`, `COOKIE_SECURE` | local setup (`docker-compose.yml`) |
 
 The legal texts in `static/index.html` were written for one German school project. Have them checked before you use them for your own site.
 
 ## Backups
 
-- `backup.sh`: local backup of the database and photos (keeps 7 days).
-- `deploy/backup-pull.sh`: pulls a backup from the server to another machine over SSH (keeps 4).
+Backups are encrypted with [age](https://age-encryption.org) on the server; the private key stays offline.
 
-Neither is scheduled by default; the comments at the top show a cron line. All data lives in `data/`, which is ignored by git and Docker.
+- `deploy/backup-export.sh`: writes one encrypted backup (database + photos) to stdout; runs on the server.
+- `backup.sh`: local encrypted backup on the server (keeps 7 days).
+- `deploy/backup-pull.sh`: pulls an encrypted backup to another machine over SSH with a restricted user (keeps 4).
+
+None is scheduled by default; the comments at the top show a cron line. Setup and restore: `SECURITY.md`. All data lives in `data/`, which is ignored by git and Docker.
 
 ## License
 
