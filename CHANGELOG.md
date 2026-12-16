@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.6 (security hardening)
+- Dependencies updated to versions without known vulnerabilities (`pip-audit` clean): fastapi 0.168.1 with starlette 1.10.0, uvicorn 0.57.0, pillow 13.0.0, python-multipart 0.0.34. Starlette is pinned too.
+
+## Unreleased (before 1.6)
 - Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.
 - README, `.env.example` and made-up example participants in `examples/participants.txt`.
 - Backup scripts take their paths from environment variables.
