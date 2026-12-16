@@ -6,7 +6,7 @@ nobody can edit their own page.
 Storage: SQLite database + photo folder in DATA_DIR (mounted volume).
 Login: one personal code per student, created by an admin.
 """
-import csv, hashlib, html, io, json, os, re, secrets, sqlite3, time, zipfile
+import csv, hashlib, html, io, json, os, re, secrets, sqlite3, threading, time, warnings, zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -14,6 +14,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, Response, Uploa
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
+from starlette.concurrency import run_in_threadpool
 
 VERSION = "1.6"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
@@ -30,6 +31,10 @@ SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
 ALPH = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 Image.MAX_IMAGE_PIXELS = 60_000_000
+# Pillow only warns between MAX_IMAGE_PIXELS and twice that; make it an error so a 60-120 MP image is refused
+# before it is decoded (it would need hundreds of MB of memory).
+warnings.simplefilter("error", Image.DecompressionBombWarning)
+IMAGE_SLOTS = threading.BoundedSemaphore(2)  # at most two photos are decoded at the same time
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -330,11 +335,20 @@ async def report_page(sid: int, req: Request):
 
 
 def save_photo(data: bytes) -> str:
+    """Runs in a worker thread (see save_page), so decoding doesn't block the event loop."""
     if len(data) > MAX_BYTES:
         raise HTTPException(400, "Et billede er større end 15 MB.")
+    with IMAGE_SLOTS:
+        return _save_photo(data)
+
+
+def _save_photo(data: bytes) -> str:
     try:
-        im = Image.open(io.BytesIO(data))
-        if im.format not in ("JPEG", "PNG", "WEBP", "MPO"):
+        # formats=: only these parsers ever see the file (no PSD, TIFF, ... parsers on user input)
+        im = Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP", "MPO"])
+        if im.width * im.height > Image.MAX_IMAGE_PIXELS:  # explicit, so it doesn't depend on warning filters
+            raise HTTPException(400, "Billedet kunne ikke læses.")
+        if im.format not in ("JPEG", "PNG", "WEBP", "MPO"):  # second line of defence
             raise HTTPException(400, "Kun JPG, PNG eller WebP.")
         im = ImageOps.exif_transpose(im)
         im.thumbnail((MAX_SIDE, MAX_SIDE))
@@ -347,6 +361,8 @@ def save_photo(data: bytes) -> str:
         return name
     except HTTPException:
         raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise HTTPException(400, "Billedet kunne ikke læses.")
     except Exception:
         raise HTTPException(400, "Billedet kunne ikke læses.")
 
@@ -387,7 +403,14 @@ async def save_page(sid: int, req: Request, text: str = Form(""), version: int =
         raise HTTPException(400, f"Højst {MAX_PHOTOS} billeder pr. side.")
     if (keep_ids or files) and consent_photos != "1":
         raise HTTPException(400, "Bekræft, at alle på billederne har sagt ja.")
-    names = [save_photo(await f.read()) for f in files]
+    names = []
+    try:
+        for f in files:
+            names.append(await run_in_threadpool(save_photo, await f.read()))
+    except HTTPException:
+        for n in names:  # don't leave files of a failed save behind
+            (PHOTOS / n).unlink(missing_ok=True)
+        raise
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT version FROM pages WHERE student_id=?", (sid,)).fetchone()
