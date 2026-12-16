@@ -112,6 +112,10 @@ def init():
           requester_id INTEGER REFERENCES students(id) ON DELETE CASCADE, student_id INTEGER REFERENCES students(id) ON DELETE CASCADE,
           note TEXT NOT NULL DEFAULT '', created INTEGER, status TEXT NOT NULL DEFAULT 'open', decided INTEGER,
           decided_by INTEGER REFERENCES students(id) ON DELETE SET NULL);
+        CREATE TABLE IF NOT EXISTS page_history(id INTEGER PRIMARY KEY AUTOINCREMENT,
+          student_id INTEGER REFERENCES students(id) ON DELETE CASCADE, version INTEGER, text TEXT NOT NULL,
+          updated INTEGER, updated_by INTEGER REFERENCES students(id) ON DELETE SET NULL);
+        CREATE INDEX IF NOT EXISTS page_history_page ON page_history(student_id, id);
         """)
         # v1.0 -> v1.1: the old one-message-per-author texts are dropped (v1.1 page model).
         if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
@@ -524,10 +528,51 @@ async def _save_page(sid, u, text, version, keep, consent_photos, consent_privac
         for i, n in enumerate(names):
             c.execute("INSERT INTO page_photos(student_id,file,pos,created,uploaded_by) VALUES(?,?,?,?,?)",
                       (sid, n, len(keep_ids) + i, now(), u["id"]))
+        keep_history(c, sid)
         c.execute("""INSERT INTO pages(student_id,text,version,consent_photos,updated,updated_by) VALUES(?,?,1,?,?,?)
             ON CONFLICT(student_id) DO UPDATE SET text=excluded.text, version=pages.version+1,
             consent_photos=excluded.consent_photos, updated=excluded.updated, updated_by=excluded.updated_by""",
                   (sid, text, 1 if (keep_ids or names) else 0, now(), u["id"]))
+        return page_dict(c, u, sid)
+
+
+HISTORY_KEEP = 20
+
+
+def keep_history(c, sid):
+    """Before a page text is overwritten, keep the previous version (last HISTORY_KEEP per page), so the committee
+    can undo a wiped or vandalised text. Only admins can see it; it goes with the page, the person and 'Slet alt'."""
+    r = c.execute("SELECT version,text,updated,updated_by FROM pages WHERE student_id=?", (sid,)).fetchone()
+    if not r:
+        return
+    c.execute("INSERT INTO page_history(student_id,version,text,updated,updated_by) VALUES(?,?,?,?,?)",
+              (sid, r["version"], r["text"], r["updated"], r["updated_by"]))
+    c.execute("""DELETE FROM page_history WHERE student_id=? AND id NOT IN
+        (SELECT id FROM page_history WHERE student_id=? ORDER BY id DESC LIMIT ?)""", (sid, sid, HISTORY_KEEP))
+
+
+@app.get("/api/admin/pages/{sid}/history")
+def page_history(sid: int, req: Request):
+    user(req, admin=True)
+    with db() as c:
+        return [dict(r) for r in c.execute("""SELECT h.id,h.version,h.text,h.updated,COALESCE(b.name,'') updated_by
+            FROM page_history h LEFT JOIN students b ON b.id=h.updated_by WHERE h.student_id=? ORDER BY h.id DESC""", (sid,))]
+
+
+@app.post("/api/admin/pages/{sid}/history/{hid}/restore")
+def restore_history(sid: int, hid: int, req: Request):
+    u = user(req, admin=True)
+    with db() as c:
+        page_dict(c, u, sid)  # 404 for unknown pages
+        if not can_edit(c, u, sid):
+            raise HTTPException(403, "Du har ikke ret til at skrive på denne side.")
+        h_ = c.execute("SELECT text FROM page_history WHERE id=? AND student_id=?", (hid, sid)).fetchone()
+        if not h_:
+            raise HTTPException(404, "Ikke fundet.")
+        c.execute("BEGIN IMMEDIATE")
+        keep_history(c, sid)  # the text being replaced can be restored again, too
+        c.execute("UPDATE pages SET text=?, version=version+1, updated=?, updated_by=? WHERE student_id=?",
+                  (h_["text"], now(), u["id"], sid))
         return page_dict(c, u, sid)
 
 
@@ -760,6 +805,7 @@ async def wipe(req: Request):
         raise HTTPException(400, 'Skriv "SLET ALT" for at bekræfte.')
     with db() as c:
         c.execute("DELETE FROM page_photos")
+        c.execute("DELETE FROM page_history")
         c.execute("DELETE FROM pages")
         c.execute("DELETE FROM editors")
         c.execute("DELETE FROM reports")

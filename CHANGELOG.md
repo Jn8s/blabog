@@ -12,6 +12,7 @@
 - Privacy policy (German and Danish): section 8 now says photos are removed by the committee on request (participants can't delete photos themselves); section 7 says backups are stored encrypted. README lists the print-shop placeholder as a launch TODO.
 - Headers: `Permissions-Policy` (no camera, microphone, geolocation) and `Cross-Origin-Opener-Policy: same-origin`; Caddy drops the `Server` header.
 - The page script moved from `index.html` to `static/app.js`; the CSP no longer allows inline scripts. Operator details reach the legal texts through a non-executed JSON block.
+- Text history: the last 20 versions of each page's text are kept (`page_history`); admins see them under the edit form ("Tidligere udgaver") and can restore one. Deleted together with the person and by "Slet alt". Privacy policy (sections 5 and 8, both languages) says so.
 
 ## Unreleased (before 1.6)
 - Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.
