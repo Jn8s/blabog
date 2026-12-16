@@ -69,9 +69,9 @@ def legacy_h(code):
     return hashlib.sha256(_norm(code)).hexdigest()
 
 
-def new_code():
-    s = "".join(secrets.choice(ALPH) for _ in range(8))
-    return s[:4] + "-" + s[4:]
+def new_code(groups=2):
+    s = "".join(secrets.choice(ALPH) for _ in range(4 * groups))
+    return "-".join(s[i:i + 4] for i in range(0, len(s), 4))
 
 
 @contextmanager
@@ -125,11 +125,20 @@ def init():
             code = new_code()
             c.execute("INSERT INTO students(name,cls,code_hash,admin,created) VALUES(?,?,?,1,?)",
                       ("Admin", "admin", h(code), now()))
-            (DATA / "admin-code.txt").write_text(code + "\n")
-            print(f"*** First admin login code: {code} (also saved in data/admin-code.txt) ***", flush=True)
+            ADMIN_FILE.write_text(code + "\n")
+            ADMIN_FILE.chmod(0o600)
+            print(f"*** First admin login code: {code} (also saved in data/admin-code.txt) ***\n"
+                  "*** After the first login: Redaktion -> 'Ny admin-kode', so this code stops working. "
+                  "data/admin-code.txt is deleted at that first login. ***", flush=True)
 
 
+ADMIN_FILE = DATA / "admin-code.txt"
 init()
+if ADMIN_FILE.exists():  # from an older install: keep it private until the main admin has logged in
+    try:
+        ADMIN_FILE.chmod(0o600)
+    except OSError:
+        pass
 
 # ---------- settings / edit deadline ----------
 def setting(c, key, default=""):
@@ -173,10 +182,10 @@ async def login(req: Request, resp: Response):
     body = await req.json()
     with db() as c:
         code = str(body.get("code", ""))[:64]
-        r = c.execute("SELECT id FROM students WHERE code_hash=?", (h(code),)).fetchone()
+        r = c.execute("SELECT id,cls FROM students WHERE code_hash=?", (h(code),)).fetchone()
         if not r:
             # code from 1.5 or earlier: accept it once and store the keyed hash instead (no lockout, no manual migration)
-            r = c.execute("SELECT id FROM students WHERE code_hash=?", (legacy_h(code),)).fetchone()
+            r = c.execute("SELECT id,cls FROM students WHERE code_hash=?", (legacy_h(code),)).fetchone()
             if r:
                 c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), r["id"]))
         if not r:
@@ -185,6 +194,8 @@ async def login(req: Request, resp: Response):
         tok = secrets.token_urlsafe(32)
         c.execute("DELETE FROM sessions WHERE expires<?", (now(),))
         c.execute("INSERT INTO sessions VALUES(?,?,?)", (hashlib.sha256(tok.encode()).hexdigest(), r["id"], now() + SESSION_DAYS * 86400))
+    if r["cls"] == "admin":  # the main admin got in: the plaintext first-admin code isn't needed any more
+        ADMIN_FILE.unlink(missing_ok=True)
     resp.set_cookie(COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict", secure=SECURE)
     return {"ok": True}
 
@@ -648,6 +659,22 @@ def reset_code(sid: int, req: Request):
         c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), sid))
         c.execute("DELETE FROM sessions WHERE student_id=?", (sid,))
     return {"name": r["name"], "cls": r["cls"], "code": code}
+
+
+@app.post("/api/admin/own-code")
+def new_admin_code(req: Request):
+    """'Ny admin-kode': the main admin gives itself a new 12-character code, shown once. The old code (the one
+    printed in the log at the first start) stops working, and the main admin's other sessions end."""
+    u = user(req, admin=True)
+    if u["cls"] != "admin":
+        raise HTTPException(403, "Kun hovedadministratoren kan gøre det.")
+    code = new_code(3)
+    t = hashlib.sha256(req.cookies.get(COOKIE, "").encode()).hexdigest()
+    with db() as c:
+        c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), u["id"]))
+        c.execute("DELETE FROM sessions WHERE student_id=? AND token!=?", (u["id"], t))
+    ADMIN_FILE.unlink(missing_ok=True)
+    return {"name": u["name"], "cls": u["cls"], "code": code}
 
 
 @app.delete("/api/admin/students/{sid}")
