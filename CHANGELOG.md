@@ -13,6 +13,7 @@
 - Headers: `Permissions-Policy` (no camera, microphone, geolocation) and `Cross-Origin-Opener-Policy: same-origin`; Caddy drops the `Server` header.
 - The page script moved from `index.html` to `static/app.js`; the CSP no longer allows inline scripts. Operator details reach the legal texts through a non-executed JSON block.
 - Text history: the last 20 versions of each page's text are kept (`page_history`); admins see them under the edit form ("Tidligere udgaver") and can restore one. Deleted together with the person and by "Slet alt". Privacy policy (sections 5 and 8, both languages) says so.
+- `tests/test_security.py` (pytest + FastAPI TestClient, deps in `requirements-dev.txt`): legacy code migration, missing secret, uploads, body limits, login limits.
 
 ## Unreleased (before 1.6)
 - Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.
