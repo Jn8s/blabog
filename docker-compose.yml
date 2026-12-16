@@ -10,6 +10,7 @@ services:
       - ./data:/data
     environment:
       - COOKIE_SECURE=${COOKIE_SECURE:-0}
+      - BLABOG_SECRET=${BLABOG_SECRET:-}
       - OPERATOR_NAME=${OPERATOR_NAME:-}
       - OPERATOR_STREET=${OPERATOR_STREET:-}
       - OPERATOR_CITY=${OPERATOR_CITY:-}

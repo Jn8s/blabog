@@ -2,3 +2,5 @@ data
 .env
 .git
 examples
+tests
+requirements-dev.txt

@@ -6,16 +6,18 @@ nobody can edit their own page.
 Storage: SQLite database + photo folder in DATA_DIR (mounted volume).
 Login: one personal code per student, created by an admin.
 """
-import csv, hashlib, html, io, json, os, re, secrets, sqlite3, time, zipfile
+import csv, hashlib, hmac, html, io, ipaddress, json, os, re, secrets, sqlite3, threading, time, warnings, zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.5"
+VERSION = "1.6"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -24,12 +26,18 @@ CLASSES = ["24a", "24s", "24x", "24dem"]
 TEACHER = "lærer"
 GROUPS = CLASSES + [TEACHER]
 MAX_TEXT, MAX_PHOTOS, MAX_BYTES, MAX_SIDE = 6000, 12, 15_000_000, 2400
+MAX_PAGE_BODY = 200_000_000  # PUT /api/pages/{id}: text + 12 photos of 15 MB (same limit as in deploy/Caddyfile)
+MAX_BODY = 65_536            # every other request (small JSON)
 SESSION_DAYS = 30
 COOKIE = "blabog_session"
 SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
 ALPH = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 Image.MAX_IMAGE_PIXELS = 60_000_000
+# Pillow only warns between MAX_IMAGE_PIXELS and twice that; make it an error so a 60-120 MP image is refused
+# before it is decoded (it would need hundreds of MB of memory).
+warnings.simplefilter("error", Image.DecompressionBombWarning)
+IMAGE_SLOTS = threading.BoundedSemaphore(2)  # at most two photos are decoded at the same time
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -37,13 +45,33 @@ def now():
     return int(time.time())
 
 
+# BLABOG_SECRET: login codes are stored as HMAC-SHA256 with this key. It lives in .env, not in data/, so a
+# leaked database or backup alone can't be used to guess the codes offline.
+SECRET = os.environ.get("BLABOG_SECRET", "").strip()
+if len(SECRET) < 32:
+    print("*** BLABOG_SECRET is missing or shorter than 32 characters. Blåbog will not start without it. ***\n"
+          "*** Generate one with:  openssl rand -hex 32   and put it in .env as BLABOG_SECRET=...   ***\n"
+          "*** Keep a copy in your password manager: without it, existing login codes stop working.    ***",
+          flush=True)
+    raise SystemExit(1)
+
+
+def _norm(code):
+    return re.sub(r"[^A-Z0-9]", "", code.upper()).encode()
+
+
 def h(code):
-    return hashlib.sha256(re.sub(r"[^A-Z0-9]", "", code.upper()).encode()).hexdigest()
+    return hmac.new(SECRET.encode(), _norm(code), hashlib.sha256).hexdigest()
 
 
-def new_code():
-    s = "".join(secrets.choice(ALPH) for _ in range(8))
-    return s[:4] + "-" + s[4:]
+def legacy_h(code):
+    """Unsalted SHA-256 used up to 1.5. Only used to recognise old codes at login (see login())."""
+    return hashlib.sha256(_norm(code)).hexdigest()
+
+
+def new_code(groups=2):
+    s = "".join(secrets.choice(ALPH) for _ in range(4 * groups))
+    return "-".join(s[i:i + 4] for i in range(0, len(s), 4))
 
 
 @contextmanager
@@ -84,6 +112,10 @@ def init():
           requester_id INTEGER REFERENCES students(id) ON DELETE CASCADE, student_id INTEGER REFERENCES students(id) ON DELETE CASCADE,
           note TEXT NOT NULL DEFAULT '', created INTEGER, status TEXT NOT NULL DEFAULT 'open', decided INTEGER,
           decided_by INTEGER REFERENCES students(id) ON DELETE SET NULL);
+        CREATE TABLE IF NOT EXISTS page_history(id INTEGER PRIMARY KEY AUTOINCREMENT,
+          student_id INTEGER REFERENCES students(id) ON DELETE CASCADE, version INTEGER, text TEXT NOT NULL,
+          updated INTEGER, updated_by INTEGER REFERENCES students(id) ON DELETE SET NULL);
+        CREATE INDEX IF NOT EXISTS page_history_page ON page_history(student_id, id);
         """)
         # v1.0 -> v1.1: the old one-message-per-author texts are dropped (v1.1 page model).
         if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
@@ -97,11 +129,20 @@ def init():
             code = new_code()
             c.execute("INSERT INTO students(name,cls,code_hash,admin,created) VALUES(?,?,?,1,?)",
                       ("Admin", "admin", h(code), now()))
-            (DATA / "admin-code.txt").write_text(code + "\n")
-            print(f"*** First admin login code: {code} (also saved in data/admin-code.txt) ***", flush=True)
+            ADMIN_FILE.write_text(code + "\n")
+            ADMIN_FILE.chmod(0o600)
+            print(f"*** First admin login code: {code} (also saved in data/admin-code.txt) ***\n"
+                  "*** After the first login: Redaktion -> 'Ny admin-kode', so this code stops working. "
+                  "data/admin-code.txt is deleted at that first login. ***", flush=True)
 
 
+ADMIN_FILE = DATA / "admin-code.txt"
 init()
+if ADMIN_FILE.exists():  # from an older install: keep it private until the main admin has logged in
+    try:
+        ADMIN_FILE.chmod(0o600)
+    except OSError:
+        pass
 
 # ---------- settings / edit deadline ----------
 def setting(c, key, default=""):
@@ -117,7 +158,39 @@ def lock_state(c):
 
 
 # ---------- auth ----------
+# Failed logins, kept in memory only: client address -> timestamps of wrong codes. The privacy policy promises
+# addresses are kept at most 10 minutes, so every login call drops everything older than FAIL_WINDOW.
 FAILS = {}
+FAIL_WINDOW, FAIL_LIMIT = 600, 10  # per address: 10 wrong codes per 10 minutes
+FAIL_GLOBAL = 300                  # all addresses together: 300 wrong codes per 10 minutes, then 429 for everyone
+FAIL_MAX_IPS = 10_000              # memory bound; the addresses with the oldest last attempt are dropped first
+
+
+def prune_fails():
+    cut = now() - FAIL_WINDOW
+    for ip in list(FAILS):
+        ts = [t for t in FAILS[ip] if t > cut]
+        if ts:
+            FAILS[ip] = ts
+        else:
+            del FAILS[ip]
+    if len(FAILS) > FAIL_MAX_IPS:
+        for ip in sorted(FAILS, key=lambda k: FAILS[k][-1])[:len(FAILS) - FAIL_MAX_IPS]:
+            del FAILS[ip]
+
+
+def client_key(req: Request):
+    """Address for the login limit. IPv6 counts per /64 network, because one client usually controls a whole /64
+    and could otherwise rotate addresses. uvicorn only takes the address from X-Forwarded-For when the request
+    comes from a trusted proxy (--forwarded-allow-ips), so a client cannot dodge the limit with its own header."""
+    ip = req.client.host if req.client else "?"
+    try:
+        a = ipaddress.ip_address(ip)
+        if a.version == 6:
+            ip = str(a.ipv4_mapped) if a.ipv4_mapped else str(ipaddress.ip_network(f"{a}/64", strict=False))
+    except ValueError:
+        pass
+    return ip
 
 
 def user(req: Request, admin=False):
@@ -136,21 +209,29 @@ def user(req: Request, admin=False):
 
 @app.post("/api/login")
 async def login(req: Request, resp: Response):
-    # uvicorn only rewrites client.host from X-Forwarded-For for trusted proxies (--forwarded-allow-ips),
-    # so a client cannot dodge the rate limit by sending its own header.
-    ip = req.client.host if req.client else "?"
-    f = [t for t in FAILS.get(ip, []) if t > now() - 600]
-    if len(f) >= 10:
+    ip = client_key(req)
+    prune_fails()
+    f = FAILS.get(ip, [])
+    if len(f) >= FAIL_LIMIT or sum(len(x) for x in FAILS.values()) >= FAIL_GLOBAL:
         raise HTTPException(429, "For mange forsøg. Vent 10 minutter.")
     body = await req.json()
     with db() as c:
-        r = c.execute("SELECT id FROM students WHERE code_hash=?", (h(str(body.get("code", ""))),)).fetchone()
+        code = str(body.get("code", ""))[:64]
+        r = c.execute("SELECT id,cls FROM students WHERE code_hash=?", (h(code),)).fetchone()
+        if not r:
+            # code from 1.5 or earlier: accept it once and store the keyed hash instead (no lockout, no manual migration)
+            r = c.execute("SELECT id,cls FROM students WHERE code_hash=?", (legacy_h(code),)).fetchone()
+            if r:
+                c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), r["id"]))
         if not r:
             FAILS[ip] = f + [now()]
+            prune_fails()  # keeps the dict within FAIL_MAX_IPS
             raise HTTPException(401, "Koden er forkert.")
         tok = secrets.token_urlsafe(32)
         c.execute("DELETE FROM sessions WHERE expires<?", (now(),))
         c.execute("INSERT INTO sessions VALUES(?,?,?)", (hashlib.sha256(tok.encode()).hexdigest(), r["id"], now() + SESSION_DAYS * 86400))
+    if r["cls"] == "admin":  # the main admin got in: the plaintext first-admin code isn't needed any more
+        ADMIN_FILE.unlink(missing_ok=True)
     resp.set_cookie(COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict", secure=SECURE)
     return {"ok": True}
 
@@ -330,11 +411,20 @@ async def report_page(sid: int, req: Request):
 
 
 def save_photo(data: bytes) -> str:
+    """Runs in a worker thread (see save_page), so decoding doesn't block the event loop."""
     if len(data) > MAX_BYTES:
         raise HTTPException(400, "Et billede er større end 15 MB.")
+    with IMAGE_SLOTS:
+        return _save_photo(data)
+
+
+def _save_photo(data: bytes) -> str:
     try:
-        im = Image.open(io.BytesIO(data))
-        if im.format not in ("JPEG", "PNG", "WEBP", "MPO"):
+        # formats=: only these parsers ever see the file (no PSD, TIFF, ... parsers on user input)
+        im = Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP", "MPO"])
+        if im.width * im.height > Image.MAX_IMAGE_PIXELS:  # explicit, so it doesn't depend on warning filters
+            raise HTTPException(400, "Billedet kunne ikke læses.")
+        if im.format not in ("JPEG", "PNG", "WEBP", "MPO"):  # second line of defence
             raise HTTPException(400, "Kun JPG, PNG eller WebP.")
         im = ImageOps.exif_transpose(im)
         im.thumbnail((MAX_SIDE, MAX_SIDE))
@@ -347,6 +437,8 @@ def save_photo(data: bytes) -> str:
         return name
     except HTTPException:
         raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise HTTPException(400, "Billedet kunne ikke læses.")
     except Exception:
         raise HTTPException(400, "Billedet kunne ikke læses.")
 
@@ -357,10 +449,35 @@ def drop_files(c, where, args):
 
 
 @app.put("/api/pages/{sid}")
-async def save_page(sid: int, req: Request, text: str = Form(""), version: int = Form(...), keep: str = Form("[]"),
-                    consent_photos: str = Form("0"), consent_privacy: str = Form("0"),
-                    files: list[UploadFile] = File(default=[])):
+async def save_page(sid: int, req: Request):
+    # Login and write permission are checked BEFORE the multipart body is read, so nobody without a login
+    # (or without the right to write here) can make the server receive and spool a large upload.
     u = user(req)
+    with db() as c:
+        page_dict(c, u, sid)  # 404 for unknown pages
+        if not can_edit(c, u, sid):
+            if can_edit(c, u, sid, ignore_lock=True):
+                raise HTTPException(423, "Siderne er låst, fordi blåbogen skal trykkes. Skriv til udvalget, hvis noget skal rettes.")
+            raise HTTPException(403, "Du har ikke ret til at skrive på denne side.")
+    try:
+        form = await req.form(max_files=50, max_fields=50)  # the 12-photo rule below gives the Danish message
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "Ugyldige data.")
+    try:
+        try:
+            version = int(form.get("version"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Ugyldige data.")
+        files = [f for f in form.getlist("files") if isinstance(f, StarletteUploadFile)]
+        return await _save_page(sid, u, str(form.get("text", "")), version, str(form.get("keep", "[]")),
+                                str(form.get("consent_photos", "0")), str(form.get("consent_privacy", "0")), files)
+    finally:
+        await form.close()
+
+
+async def _save_page(sid, u, text, version, keep, consent_photos, consent_privacy, files):
     text = text.strip()
     if len(text) > MAX_TEXT:
         raise HTTPException(400, f"Højst {MAX_TEXT} tegn.")
@@ -372,8 +489,7 @@ async def save_page(sid: int, req: Request, text: str = Form(""), version: int =
     except Exception:
         raise HTTPException(400, "Ugyldige data.")
     with db() as c:
-        page_dict(c, u, sid)  # 404 for unknown pages
-        if not can_edit(c, u, sid):
+        if not can_edit(c, u, sid):  # checked again: the lock or the rights may have changed during the upload
             if can_edit(c, u, sid, ignore_lock=True):
                 raise HTTPException(423, "Siderne er låst, fordi blåbogen skal trykkes. Skriv til udvalget, hvis noget skal rettes.")
             raise HTTPException(403, "Du har ikke ret til at skrive på denne side.")
@@ -387,7 +503,14 @@ async def save_page(sid: int, req: Request, text: str = Form(""), version: int =
         raise HTTPException(400, f"Højst {MAX_PHOTOS} billeder pr. side.")
     if (keep_ids or files) and consent_photos != "1":
         raise HTTPException(400, "Bekræft, at alle på billederne har sagt ja.")
-    names = [save_photo(await f.read()) for f in files]
+    names = []
+    try:
+        for f in files:
+            names.append(await run_in_threadpool(save_photo, await f.read()))
+    except HTTPException:
+        for n in names:  # don't leave files of a failed save behind
+            (PHOTOS / n).unlink(missing_ok=True)
+        raise
     with db() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT version FROM pages WHERE student_id=?", (sid,)).fetchone()
@@ -405,10 +528,51 @@ async def save_page(sid: int, req: Request, text: str = Form(""), version: int =
         for i, n in enumerate(names):
             c.execute("INSERT INTO page_photos(student_id,file,pos,created,uploaded_by) VALUES(?,?,?,?,?)",
                       (sid, n, len(keep_ids) + i, now(), u["id"]))
+        keep_history(c, sid)
         c.execute("""INSERT INTO pages(student_id,text,version,consent_photos,updated,updated_by) VALUES(?,?,1,?,?,?)
             ON CONFLICT(student_id) DO UPDATE SET text=excluded.text, version=pages.version+1,
             consent_photos=excluded.consent_photos, updated=excluded.updated, updated_by=excluded.updated_by""",
                   (sid, text, 1 if (keep_ids or names) else 0, now(), u["id"]))
+        return page_dict(c, u, sid)
+
+
+HISTORY_KEEP = 20
+
+
+def keep_history(c, sid):
+    """Before a page text is overwritten, keep the previous version (last HISTORY_KEEP per page), so the committee
+    can undo a wiped or vandalised text. Only admins can see it; it goes with the page, the person and 'Slet alt'."""
+    r = c.execute("SELECT version,text,updated,updated_by FROM pages WHERE student_id=?", (sid,)).fetchone()
+    if not r:
+        return
+    c.execute("INSERT INTO page_history(student_id,version,text,updated,updated_by) VALUES(?,?,?,?,?)",
+              (sid, r["version"], r["text"], r["updated"], r["updated_by"]))
+    c.execute("""DELETE FROM page_history WHERE student_id=? AND id NOT IN
+        (SELECT id FROM page_history WHERE student_id=? ORDER BY id DESC LIMIT ?)""", (sid, sid, HISTORY_KEEP))
+
+
+@app.get("/api/admin/pages/{sid}/history")
+def page_history(sid: int, req: Request):
+    user(req, admin=True)
+    with db() as c:
+        return [dict(r) for r in c.execute("""SELECT h.id,h.version,h.text,h.updated,COALESCE(b.name,'') updated_by
+            FROM page_history h LEFT JOIN students b ON b.id=h.updated_by WHERE h.student_id=? ORDER BY h.id DESC""", (sid,))]
+
+
+@app.post("/api/admin/pages/{sid}/history/{hid}/restore")
+def restore_history(sid: int, hid: int, req: Request):
+    u = user(req, admin=True)
+    with db() as c:
+        page_dict(c, u, sid)  # 404 for unknown pages
+        if not can_edit(c, u, sid):
+            raise HTTPException(403, "Du har ikke ret til at skrive på denne side.")
+        h_ = c.execute("SELECT text FROM page_history WHERE id=? AND student_id=?", (hid, sid)).fetchone()
+        if not h_:
+            raise HTTPException(404, "Ikke fundet.")
+        c.execute("BEGIN IMMEDIATE")
+        keep_history(c, sid)  # the text being replaced can be restored again, too
+        c.execute("UPDATE pages SET text=?, version=version+1, updated=?, updated_by=? WHERE student_id=?",
+                  (h_["text"], now(), u["id"], sid))
         return page_dict(c, u, sid)
 
 
@@ -574,6 +738,22 @@ def reset_code(sid: int, req: Request):
     return {"name": r["name"], "cls": r["cls"], "code": code}
 
 
+@app.post("/api/admin/own-code")
+def new_admin_code(req: Request):
+    """'Ny admin-kode': the main admin gives itself a new 12-character code, shown once. The old code (the one
+    printed in the log at the first start) stops working, and the main admin's other sessions end."""
+    u = user(req, admin=True)
+    if u["cls"] != "admin":
+        raise HTTPException(403, "Kun hovedadministratoren kan gøre det.")
+    code = new_code(3)
+    t = hashlib.sha256(req.cookies.get(COOKIE, "").encode()).hexdigest()
+    with db() as c:
+        c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), u["id"]))
+        c.execute("DELETE FROM sessions WHERE student_id=? AND token!=?", (u["id"], t))
+    ADMIN_FILE.unlink(missing_ok=True)
+    return {"name": u["name"], "cls": u["cls"], "code": code}
+
+
 @app.delete("/api/admin/students/{sid}")
 def delete_student(sid: int, req: Request):
     u = user(req, admin=True)
@@ -625,6 +805,7 @@ async def wipe(req: Request):
         raise HTTPException(400, 'Skriv "SLET ALT" for at bekræfte.')
     with db() as c:
         c.execute("DELETE FROM page_photos")
+        c.execute("DELETE FROM page_history")
         c.execute("DELETE FROM pages")
         c.execute("DELETE FROM editors")
         c.execute("DELETE FROM reports")
@@ -638,13 +819,59 @@ async def wipe(req: Request):
     return {"ok": True}
 
 
+class BodyLimit:
+    """Request body limit, also for setups without Caddy (Caddy enforces the same limits in front).
+    Pure ASGI middleware, so it sees the body stream before FastAPI parses anything.
+
+    Requests with a Content-Length over the limit get 413 right away. Requests without one (chunked
+    transfer) are not refused outright, because that would be easy to get wrong for legitimate clients;
+    instead their bytes are counted while streaming and reading stops with 413 as soon as the limit is
+    passed. Either way the app never reads more than the limit."""
+    MSG = "Det er for meget data på én gang. Gem med færre eller mindre billeder ad gangen."
+    PAGE = re.compile(r"^/api/pages/\d+$")
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        limit = MAX_PAGE_BODY if scope["method"] == "PUT" and self.PAGE.match(scope["path"]) else MAX_BODY
+        cl = Headers(scope=scope).get("content-length")
+        if cl is not None and (not cl.isdigit() or int(cl) > limit):
+            return await self.reply(send)
+        seen = 0
+
+        async def counted():
+            nonlocal seen
+            msg = await receive()
+            if msg["type"] == "http.request":
+                seen += len(msg.get("body", b""))
+                if seen > limit:
+                    raise HTTPException(413, self.MSG)  # turned into a 413 response by FastAPI
+            return msg
+
+        await self.app(scope, counted, send)
+
+    async def reply(self, send):
+        body = json.dumps({"detail": self.MSG}).encode()
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
+app.add_middleware(BodyLimit)
+
+
 @app.middleware("http")
 async def headers(req: Request, call_next):
     r = await call_next(req)
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
     r.headers["X-Frame-Options"] = "DENY"
-    r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+    r.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    r.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
     return r
 
 
@@ -660,6 +887,10 @@ SITE = {
 _INDEX = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
 for _k, _v in SITE.items():
     _INDEX = _INDEX.replace("{{" + _k + "}}", html.escape(_v))
+# The same values for the legal texts built in static/app.js, as a JSON block that is never executed
+# (so the CSP needs no 'unsafe-inline'). <, > and & are escaped so the values can't end the <script> element.
+_SITE_JSON = json.dumps(SITE).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+_INDEX = _INDEX.replace("{{SITE_JSON}}", _SITE_JSON)
 
 
 @app.get("/", include_in_schema=False)

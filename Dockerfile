@@ -8,4 +8,6 @@ RUN python fetch_fonts.py && rm fetch_fonts.py \
  && useradd -r -u 10001 blabog && mkdir -p /data && chown blabog /data
 USER blabog
 EXPOSE 8000
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]
+# No proxy headers by default: if this port is ever reachable directly, clients can't fake X-Forwarded-For
+# to dodge the login limit. docker-compose.prod.yml turns them on for Caddy's fixed address only.
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 1.6 (security hardening)
+- Dependencies updated to versions without known vulnerabilities (`pip-audit` clean): fastapi 0.168.1 with starlette 1.10.0, uvicorn 0.57.0, pillow 13.0.0, python-multipart 0.0.34. Starlette is pinned too.
+- Photos: only the JPEG, PNG, WebP and MPO parsers may open an upload; images over 60 MP are refused before decoding; decoding runs in a worker thread (max 2 at once).
+- Request size limits: 200 MB for saving a page, 64 KB for every other request, in Caddy and in the app (also for chunked uploads). Saving a page checks login and write permission before the upload is read.
+- Login codes are stored as HMAC-SHA256 with the new required `BLABOG_SECRET` (from `.env`). Codes from 1.5 keep working: they are recognised once and re-stored with the new hash at the next login. The app refuses to start without the secret.
+- First admin code: `data/admin-code.txt` is private (600) and deleted at the main admin's first login. New "Ny admin-kode" button in Redaktion (main admin only) makes a new 12-character code, shown once, so the code printed in the log stops working.
+- Backups (`backup.sh`, `deploy/backup-pull.sh`) are encrypted with age for `BLABOG_BACKUP_AGE_RECIPIENT` and named `blabog-STAMP.tar.gz.age`; without the variable they refuse to run. `backup-pull.sh` encrypts before writing to disk. Restore steps in the README.
+- Dockerfile no longer trusts `X-Forwarded-For` by default (`docker-compose.prod.yml` still trusts Caddy only).
+- Failed-login store: entries older than 10 minutes are removed for all addresses on every login call (as the privacy policy says), at most 10,000 addresses are kept, IPv6 counts per /64, and after 300 wrong codes within 10 minutes across all addresses everyone gets "For mange forsøg" until it calms down.
+- Privacy policy (German and Danish): section 8 now says photos are removed by the committee on request (participants can't delete photos themselves); section 7 says backups are stored encrypted. README lists the print-shop placeholder as a launch TODO.
+- Headers: `Permissions-Policy` (no camera, microphone, geolocation) and `Cross-Origin-Opener-Policy: same-origin`; Caddy drops the `Server` header.
+- The page script moved from `index.html` to `static/app.js`; the CSP no longer allows inline scripts. Operator details reach the legal texts through a non-executed JSON block.
+- Text history: the last 20 versions of each page's text are kept (`page_history`); admins see them under the edit form ("Tidligere udgaver") and can restore one. Deleted together with the person and by "Slet alt". Privacy policy (sections 5 and 8, both languages) says so.
+- `tests/test_security.py` (pytest + FastAPI TestClient, deps in `requirements-dev.txt`): legacy code migration, missing secret, uploads, body limits, login limits.
+
+## Unreleased (before 1.6)
 - Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.
 - README, `.env.example` and made-up example participants in `examples/participants.txt`.
 - Backup scripts take their paths from environment variables.
