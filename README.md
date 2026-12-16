@@ -39,10 +39,22 @@ The legal texts in `static/index.html` were written for one German school projec
 
 ## Backups
 
-- `backup.sh`: local backup of the database and photos (keeps 7 days).
-- `deploy/backup-pull.sh`: pulls a backup from the server to another machine over SSH (keeps 4).
+Backups are encrypted with [age](https://age-encryption.org). Both scripts refuse to run without a public key, so they never write plaintext.
 
-Neither is scheduled by default; the comments at the top show a cron line. All data lives in `data/`, which is ignored by git and Docker.
+- `backup.sh`: local backup of the database and photos (keeps 7 days).
+- `deploy/backup-pull.sh`: pulls a backup from the server to another machine over SSH and encrypts it before writing it to disk (keeps 4).
+
+Setup: install `age` (`apt install age` / `brew install age`). On your own computer (not the server or the backup machine) run `age-keygen -o blabog-backup-key.txt`; it prints the public key `age1…`. Set it as `BLABOG_BACKUP_AGE_RECIPIENT` for the script. Keep `blabog-backup-key.txt` offline with a second copy (e.g. a USB stick); without it the backups can't be read.
+
+Restore:
+
+```sh
+age -d -i blabog-backup-key.txt blabog-YYYYMMDD-HHMM.tar.gz.age | tar -xz   # gives the .db file and photos/
+```
+
+Stop the container, put the `.db` file as `data/blabog.db` and the photos into `data/photos/`, `chown -R 10001 data`, and start it again with the **same `BLABOG_SECRET`** in `.env` (it is not in the backup). Without it, every participant needs a new code.
+
+Neither script is scheduled by default; the comments at the top show a cron line. All data lives in `data/`, which is ignored by git and Docker. Old unencrypted backups (`*.tar.gz` from 1.5) are not touched; delete them by hand.
 
 ## License
 

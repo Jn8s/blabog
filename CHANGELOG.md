@@ -6,6 +6,7 @@
 - Request size limits: 200 MB for saving a page, 64 KB for every other request, in Caddy and in the app (also for chunked uploads). Saving a page checks login and write permission before the upload is read.
 - Login codes are stored as HMAC-SHA256 with the new required `BLABOG_SECRET` (from `.env`). Codes from 1.5 keep working: they are recognised once and re-stored with the new hash at the next login. The app refuses to start without the secret.
 - First admin code: `data/admin-code.txt` is private (600) and deleted at the main admin's first login. New "Ny admin-kode" button in Redaktion (main admin only) makes a new 12-character code, shown once, so the code printed in the log stops working.
+- Backups (`backup.sh`, `deploy/backup-pull.sh`) are encrypted with age for `BLABOG_BACKUP_AGE_RECIPIENT` and named `blabog-STAMP.tar.gz.age`; without the variable they refuse to run. `backup-pull.sh` encrypts before writing to disk. Restore steps in the README.
 
 ## Unreleased (before 1.6)
 - Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.
