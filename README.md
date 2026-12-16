@@ -7,7 +7,7 @@ Stack: Python (FastAPI, uvicorn, Pillow), SQLite, one static HTML file, Docker.
 ## Run it locally
 
 ```sh
-cp .env.example .env        # fill in the operator details for the Impressum
+cp .env.example .env        # fill in the operator details and BLABOG_SECRET=$(openssl rand -hex 32)
 mkdir -p data && sudo chown 10001 data
 docker compose up -d --build
 docker logs blabog-web | grep "admin login code"   # first admin code, also in data/admin-code.txt
@@ -31,6 +31,7 @@ Caddy gets and renews the certificate by itself. Only ports 80 and 443 need to b
 | --- | --- |
 | `OPERATOR_NAME`, `OPERATOR_STREET`, `OPERATOR_CITY`, `OPERATOR_EMAIL` | Impressum and privacy policy |
 | `SCHOOL_NAME` | "not run by the school" notice |
+| `BLABOG_SECRET` | **required**: key for storing login codes (`openssl rand -hex 32`); keep a copy in your password manager |
 | `DOMAIN` | HTTPS setup (`docker-compose.prod.yml`) |
 | `BLABOG_PORT`, `COOKIE_SECURE` | local setup (`docker-compose.yml`) |
 

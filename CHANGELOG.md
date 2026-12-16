@@ -4,6 +4,7 @@
 - Dependencies updated to versions without known vulnerabilities (`pip-audit` clean): fastapi 0.168.1 with starlette 1.10.0, uvicorn 0.57.0, pillow 13.0.0, python-multipart 0.0.34. Starlette is pinned too.
 - Photos: only the JPEG, PNG, WebP and MPO parsers may open an upload; images over 60 MP are refused before decoding; decoding runs in a worker thread (max 2 at once).
 - Request size limits: 200 MB for saving a page, 64 KB for every other request, in Caddy and in the app (also for chunked uploads). Saving a page checks login and write permission before the upload is read.
+- Login codes are stored as HMAC-SHA256 with the new required `BLABOG_SECRET` (from `.env`). Codes from 1.5 keep working: they are recognised once and re-stored with the new hash at the next login. The app refuses to start without the secret.
 
 ## Unreleased (before 1.6)
 - Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.

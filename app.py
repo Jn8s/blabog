@@ -6,7 +6,7 @@ nobody can edit their own page.
 Storage: SQLite database + photo folder in DATA_DIR (mounted volume).
 Login: one personal code per student, created by an admin.
 """
-import csv, hashlib, html, io, json, os, re, secrets, sqlite3, threading, time, warnings, zipfile
+import csv, hashlib, hmac, html, io, json, os, re, secrets, sqlite3, threading, time, warnings, zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -45,8 +45,28 @@ def now():
     return int(time.time())
 
 
+# BLABOG_SECRET: login codes are stored as HMAC-SHA256 with this key. It lives in .env, not in data/, so a
+# leaked database or backup alone can't be used to guess the codes offline.
+SECRET = os.environ.get("BLABOG_SECRET", "").strip()
+if len(SECRET) < 32:
+    print("*** BLABOG_SECRET is missing or shorter than 32 characters. Blåbog will not start without it. ***\n"
+          "*** Generate one with:  openssl rand -hex 32   and put it in .env as BLABOG_SECRET=...   ***\n"
+          "*** Keep a copy in your password manager: without it, existing login codes stop working.    ***",
+          flush=True)
+    raise SystemExit(1)
+
+
+def _norm(code):
+    return re.sub(r"[^A-Z0-9]", "", code.upper()).encode()
+
+
 def h(code):
-    return hashlib.sha256(re.sub(r"[^A-Z0-9]", "", code.upper()).encode()).hexdigest()
+    return hmac.new(SECRET.encode(), _norm(code), hashlib.sha256).hexdigest()
+
+
+def legacy_h(code):
+    """Unsalted SHA-256 used up to 1.5. Only used to recognise old codes at login (see login())."""
+    return hashlib.sha256(_norm(code)).hexdigest()
 
 
 def new_code():
@@ -152,7 +172,13 @@ async def login(req: Request, resp: Response):
         raise HTTPException(429, "For mange forsøg. Vent 10 minutter.")
     body = await req.json()
     with db() as c:
-        r = c.execute("SELECT id FROM students WHERE code_hash=?", (h(str(body.get("code", ""))),)).fetchone()
+        code = str(body.get("code", ""))[:64]
+        r = c.execute("SELECT id FROM students WHERE code_hash=?", (h(code),)).fetchone()
+        if not r:
+            # code from 1.5 or earlier: accept it once and store the keyed hash instead (no lockout, no manual migration)
+            r = c.execute("SELECT id FROM students WHERE code_hash=?", (legacy_h(code),)).fetchone()
+            if r:
+                c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), r["id"]))
         if not r:
             FAILS[ip] = f + [now()]
             raise HTTPException(401, "Koden er forkert.")
