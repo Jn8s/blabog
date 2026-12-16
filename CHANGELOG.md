@@ -11,6 +11,7 @@
 - Failed-login store: entries older than 10 minutes are removed for all addresses on every login call (as the privacy policy says), at most 10,000 addresses are kept, IPv6 counts per /64, and after 300 wrong codes within 10 minutes across all addresses everyone gets "For mange forsøg" until it calms down.
 - Privacy policy (German and Danish): section 8 now says photos are removed by the committee on request (participants can't delete photos themselves); section 7 says backups are stored encrypted. README lists the print-shop placeholder as a launch TODO.
 - Headers: `Permissions-Policy` (no camera, microphone, geolocation) and `Cross-Origin-Opener-Policy: same-origin`; Caddy drops the `Server` header.
+- The page script moved from `index.html` to `static/app.js`; the CSP no longer allows inline scripts. Operator details reach the legal texts through a non-executed JSON block.
 
 ## Unreleased (before 1.6)
 - Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.

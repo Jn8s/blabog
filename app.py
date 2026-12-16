@@ -825,7 +825,7 @@ async def headers(req: Request, call_next):
     r.headers["X-Frame-Options"] = "DENY"
     r.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     r.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-    r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+    r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
     return r
 
 
@@ -841,6 +841,10 @@ SITE = {
 _INDEX = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
 for _k, _v in SITE.items():
     _INDEX = _INDEX.replace("{{" + _k + "}}", html.escape(_v))
+# The same values for the legal texts built in static/app.js, as a JSON block that is never executed
+# (so the CSP needs no 'unsafe-inline'). <, > and & are escaped so the values can't end the <script> element.
+_SITE_JSON = json.dumps(SITE).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+_INDEX = _INDEX.replace("{{SITE_JSON}}", _SITE_JSON)
 
 
 @app.get("/", include_in_schema=False)
