@@ -25,6 +25,12 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 Caddy gets and renews the certificate by itself. Only ports 80 and 443 need to be open.
 
+## Before launch (TODO for the operator)
+
+- [ ] Fill in the print shop in the privacy policy, section 5, in **both** languages (`static/index.html`, search for `Name der Druckerei, Ort`). Until then it shows as a yellow placeholder.
+- [ ] Set `BLABOG_SECRET` and the operator details in `.env`.
+- [ ] Set up encrypted backups (see "Backups").
+
 ## Configuration (`.env`)
 
 | Variable | Used for |

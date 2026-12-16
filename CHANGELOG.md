@@ -9,6 +9,7 @@
 - Backups (`backup.sh`, `deploy/backup-pull.sh`) are encrypted with age for `BLABOG_BACKUP_AGE_RECIPIENT` and named `blabog-STAMP.tar.gz.age`; without the variable they refuse to run. `backup-pull.sh` encrypts before writing to disk. Restore steps in the README.
 - Dockerfile no longer trusts `X-Forwarded-For` by default (`docker-compose.prod.yml` still trusts Caddy only).
 - Failed-login store: entries older than 10 minutes are removed for all addresses on every login call (as the privacy policy says), at most 10,000 addresses are kept, IPv6 counts per /64, and after 300 wrong codes within 10 minutes across all addresses everyone gets "For mange forsøg" until it calms down.
+- Privacy policy (German and Danish): section 8 now says photos are removed by the committee on request (participants can't delete photos themselves); section 7 says backups are stored encrypted. README lists the print-shop placeholder as a launch TODO.
 
 ## Unreleased (before 1.6)
 - Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.
