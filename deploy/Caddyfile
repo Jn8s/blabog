@@ -2,7 +2,10 @@
 # as soon as the domain in .env (DOMAIN=...) points to this server. No access log is written.
 {$DOMAIN} {
 	encode zstd gzip
-	header Strict-Transport-Security "max-age=31536000"
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
 
 	# Request size limits (the app enforces the same ones as a second line of defence).
 	# Saving a page: text + up to 12 photos of 15 MB each = 180 MB, so 200 MB.

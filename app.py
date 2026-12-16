@@ -823,6 +823,8 @@ async def headers(req: Request, call_next):
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
     r.headers["X-Frame-Options"] = "DENY"
+    r.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    r.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
     return r
 
