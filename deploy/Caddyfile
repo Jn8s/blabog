@@ -3,5 +3,27 @@
 {$DOMAIN} {
 	encode zstd gzip
 	header Strict-Transport-Security "max-age=31536000"
+
+	# Request size limits (the app enforces the same ones as a second line of defence).
+	# Saving a page: text + up to 12 photos of 15 MB each = 180 MB, so 200 MB.
+	@page_save {
+		method PUT
+		path_regexp ^/api/pages/[0-9]+$
+	}
+	request_body @page_save {
+		max_size 200MB
+	}
+	# Every other API request is a small JSON body: 64 KB.
+	@api_small {
+		path /api/*
+		not {
+			method PUT
+			path_regexp ^/api/pages/[0-9]+$
+		}
+	}
+	request_body @api_small {
+		max_size 64KiB
+	}
+
 	reverse_proxy blabog:8000
 }

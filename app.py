@@ -10,11 +10,12 @@ import csv, hashlib, html, io, json, os, re, secrets, sqlite3, threading, time, 
 from contextlib import contextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
 VERSION = "1.6"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
@@ -25,6 +26,8 @@ CLASSES = ["24a", "24s", "24x", "24dem"]
 TEACHER = "lærer"
 GROUPS = CLASSES + [TEACHER]
 MAX_TEXT, MAX_PHOTOS, MAX_BYTES, MAX_SIDE = 6000, 12, 15_000_000, 2400
+MAX_PAGE_BODY = 200_000_000  # PUT /api/pages/{id}: text + 12 photos of 15 MB (same limit as in deploy/Caddyfile)
+MAX_BODY = 65_536            # every other request (small JSON)
 SESSION_DAYS = 30
 COOKIE = "blabog_session"
 SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
@@ -373,10 +376,35 @@ def drop_files(c, where, args):
 
 
 @app.put("/api/pages/{sid}")
-async def save_page(sid: int, req: Request, text: str = Form(""), version: int = Form(...), keep: str = Form("[]"),
-                    consent_photos: str = Form("0"), consent_privacy: str = Form("0"),
-                    files: list[UploadFile] = File(default=[])):
+async def save_page(sid: int, req: Request):
+    # Login and write permission are checked BEFORE the multipart body is read, so nobody without a login
+    # (or without the right to write here) can make the server receive and spool a large upload.
     u = user(req)
+    with db() as c:
+        page_dict(c, u, sid)  # 404 for unknown pages
+        if not can_edit(c, u, sid):
+            if can_edit(c, u, sid, ignore_lock=True):
+                raise HTTPException(423, "Siderne er låst, fordi blåbogen skal trykkes. Skriv til udvalget, hvis noget skal rettes.")
+            raise HTTPException(403, "Du har ikke ret til at skrive på denne side.")
+    try:
+        form = await req.form(max_files=50, max_fields=50)  # the 12-photo rule below gives the Danish message
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "Ugyldige data.")
+    try:
+        try:
+            version = int(form.get("version"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Ugyldige data.")
+        files = [f for f in form.getlist("files") if isinstance(f, StarletteUploadFile)]
+        return await _save_page(sid, u, str(form.get("text", "")), version, str(form.get("keep", "[]")),
+                                str(form.get("consent_photos", "0")), str(form.get("consent_privacy", "0")), files)
+    finally:
+        await form.close()
+
+
+async def _save_page(sid, u, text, version, keep, consent_photos, consent_privacy, files):
     text = text.strip()
     if len(text) > MAX_TEXT:
         raise HTTPException(400, f"Højst {MAX_TEXT} tegn.")
@@ -388,8 +416,7 @@ async def save_page(sid: int, req: Request, text: str = Form(""), version: int =
     except Exception:
         raise HTTPException(400, "Ugyldige data.")
     with db() as c:
-        page_dict(c, u, sid)  # 404 for unknown pages
-        if not can_edit(c, u, sid):
+        if not can_edit(c, u, sid):  # checked again: the lock or the rights may have changed during the upload
             if can_edit(c, u, sid, ignore_lock=True):
                 raise HTTPException(423, "Siderne er låst, fordi blåbogen skal trykkes. Skriv til udvalget, hvis noget skal rettes.")
             raise HTTPException(403, "Du har ikke ret til at skrive på denne side.")
@@ -659,6 +686,50 @@ async def wipe(req: Request):
     for p in PHOTOS.glob("*.jpg"):
         p.unlink()
     return {"ok": True}
+
+
+class BodyLimit:
+    """Request body limit, also for setups without Caddy (Caddy enforces the same limits in front).
+    Pure ASGI middleware, so it sees the body stream before FastAPI parses anything.
+
+    Requests with a Content-Length over the limit get 413 right away. Requests without one (chunked
+    transfer) are not refused outright, because that would be easy to get wrong for legitimate clients;
+    instead their bytes are counted while streaming and reading stops with 413 as soon as the limit is
+    passed. Either way the app never reads more than the limit."""
+    MSG = "Det er for meget data på én gang. Gem med færre eller mindre billeder ad gangen."
+    PAGE = re.compile(r"^/api/pages/\d+$")
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        limit = MAX_PAGE_BODY if scope["method"] == "PUT" and self.PAGE.match(scope["path"]) else MAX_BODY
+        cl = Headers(scope=scope).get("content-length")
+        if cl is not None and (not cl.isdigit() or int(cl) > limit):
+            return await self.reply(send)
+        seen = 0
+
+        async def counted():
+            nonlocal seen
+            msg = await receive()
+            if msg["type"] == "http.request":
+                seen += len(msg.get("body", b""))
+                if seen > limit:
+                    raise HTTPException(413, self.MSG)  # turned into a 413 response by FastAPI
+            return msg
+
+        await self.app(scope, counted, send)
+
+    async def reply(self, send):
+        body = json.dumps({"detail": self.MSG}).encode()
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
+app.add_middleware(BodyLimit)
 
 
 @app.middleware("http")
