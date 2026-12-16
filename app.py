@@ -6,7 +6,7 @@ nobody can edit their own page.
 Storage: SQLite database + photo folder in DATA_DIR (mounted volume).
 Login: one personal code per student, created by an admin.
 """
-import csv, hashlib, hmac, html, io, json, os, re, secrets, sqlite3, threading, time, warnings, zipfile
+import csv, hashlib, hmac, html, io, ipaddress, json, os, re, secrets, sqlite3, threading, time, warnings, zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -154,7 +154,39 @@ def lock_state(c):
 
 
 # ---------- auth ----------
+# Failed logins, kept in memory only: client address -> timestamps of wrong codes. The privacy policy promises
+# addresses are kept at most 10 minutes, so every login call drops everything older than FAIL_WINDOW.
 FAILS = {}
+FAIL_WINDOW, FAIL_LIMIT = 600, 10  # per address: 10 wrong codes per 10 minutes
+FAIL_GLOBAL = 300                  # all addresses together: 300 wrong codes per 10 minutes, then 429 for everyone
+FAIL_MAX_IPS = 10_000              # memory bound; the addresses with the oldest last attempt are dropped first
+
+
+def prune_fails():
+    cut = now() - FAIL_WINDOW
+    for ip in list(FAILS):
+        ts = [t for t in FAILS[ip] if t > cut]
+        if ts:
+            FAILS[ip] = ts
+        else:
+            del FAILS[ip]
+    if len(FAILS) > FAIL_MAX_IPS:
+        for ip in sorted(FAILS, key=lambda k: FAILS[k][-1])[:len(FAILS) - FAIL_MAX_IPS]:
+            del FAILS[ip]
+
+
+def client_key(req: Request):
+    """Address for the login limit. IPv6 counts per /64 network, because one client usually controls a whole /64
+    and could otherwise rotate addresses. uvicorn only takes the address from X-Forwarded-For when the request
+    comes from a trusted proxy (--forwarded-allow-ips), so a client cannot dodge the limit with its own header."""
+    ip = req.client.host if req.client else "?"
+    try:
+        a = ipaddress.ip_address(ip)
+        if a.version == 6:
+            ip = str(a.ipv4_mapped) if a.ipv4_mapped else str(ipaddress.ip_network(f"{a}/64", strict=False))
+    except ValueError:
+        pass
+    return ip
 
 
 def user(req: Request, admin=False):
@@ -173,11 +205,10 @@ def user(req: Request, admin=False):
 
 @app.post("/api/login")
 async def login(req: Request, resp: Response):
-    # uvicorn only rewrites client.host from X-Forwarded-For for trusted proxies (--forwarded-allow-ips),
-    # so a client cannot dodge the rate limit by sending its own header.
-    ip = req.client.host if req.client else "?"
-    f = [t for t in FAILS.get(ip, []) if t > now() - 600]
-    if len(f) >= 10:
+    ip = client_key(req)
+    prune_fails()
+    f = FAILS.get(ip, [])
+    if len(f) >= FAIL_LIMIT or sum(len(x) for x in FAILS.values()) >= FAIL_GLOBAL:
         raise HTTPException(429, "For mange forsøg. Vent 10 minutter.")
     body = await req.json()
     with db() as c:
@@ -190,6 +221,7 @@ async def login(req: Request, resp: Response):
                 c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), r["id"]))
         if not r:
             FAILS[ip] = f + [now()]
+            prune_fails()  # keeps the dict within FAIL_MAX_IPS
             raise HTTPException(401, "Koden er forkert.")
         tok = secrets.token_urlsafe(32)
         c.execute("DELETE FROM sessions WHERE expires<?", (now(),))

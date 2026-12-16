@@ -8,6 +8,7 @@
 - First admin code: `data/admin-code.txt` is private (600) and deleted at the main admin's first login. New "Ny admin-kode" button in Redaktion (main admin only) makes a new 12-character code, shown once, so the code printed in the log stops working.
 - Backups (`backup.sh`, `deploy/backup-pull.sh`) are encrypted with age for `BLABOG_BACKUP_AGE_RECIPIENT` and named `blabog-STAMP.tar.gz.age`; without the variable they refuse to run. `backup-pull.sh` encrypts before writing to disk. Restore steps in the README.
 - Dockerfile no longer trusts `X-Forwarded-For` by default (`docker-compose.prod.yml` still trusts Caddy only).
+- Failed-login store: entries older than 10 minutes are removed for all addresses on every login call (as the privacy policy says), at most 10,000 addresses are kept, IPv6 counts per /64, and after 300 wrong codes within 10 minutes across all addresses everyone gets "For mange forsøg" until it calms down.
 
 ## Unreleased (before 1.6)
 - Operator and school details for the Impressum and privacy policy come from `.env` (`OPERATOR_*`, `SCHOOL_NAME`); `static/index.html` only holds placeholders.
