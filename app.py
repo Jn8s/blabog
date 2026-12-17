@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.9"
+VERSION = "1.9.1"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -1115,7 +1115,7 @@ class LaunchGate:
     "under construction" page (soon.html) and the API answers 503. The operator opens
     /vorschau/<PREVIEW_KEY> once: that sets a preview cookie (HttpOnly, 30 days) and the real site works for that
     browser. Without LAUNCH_AT nothing is gated; after LAUNCH_AT the gate switches itself off."""
-    OPEN = ("/fonts/", "/robots.txt")
+    OPEN = ("/fonts/", "/icons/", "/favicon.ico", "/robots.txt")
 
     def __init__(self, app):
         self.app = app
