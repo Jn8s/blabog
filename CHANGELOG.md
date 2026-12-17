@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.9.2 (version label)
+- Footer says "Version 1.9.2" instead of "Prototype version 1.9". After login it shows the version the server reports, so it no longer goes out of date.
+
 ## 1.9.1 (tab icon)
 - Favicon and app icon: the blue Blåbog book with the gold spine (`static/icons/`, `static/favicon.ico`, SVG for sharp tabs, `apple-touch-icon` for phone home screens) and `theme-color`. Shown on the under-construction page too.
 
