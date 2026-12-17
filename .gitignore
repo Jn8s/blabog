@@ -2,4 +2,10 @@ __pycache__/
 data/
 backups/
 .env
+.env.*
+!.env.example
 *.age
+*.key
+*.pem
+code-key.json
+admin-code.txt

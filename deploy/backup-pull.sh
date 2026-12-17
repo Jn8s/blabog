@@ -10,7 +10,7 @@
 #
 # Make the key pair on your own computer, not on the backup machine: `age-keygen -o blabog-backup-key.txt`.
 # Only the public key (age1...) goes here. Then a stolen backup disk reveals nothing.
-# Restore: age -d -i blabog-backup-key.txt blabog-STAMP.tar.gz.age | tar -xz   (gives weekly.db + photos/)
+# Restore: age -d -i blabog-backup-key.txt blabog-STAMP.tar.gz.age | tar -xz   (gives weekly.db + photos/ + code-key.json)
 set -eu
 RECIPIENT=${BLABOG_BACKUP_AGE_RECIPIENT:-}
 [ -n "$RECIPIENT" ] || { echo "BLABOG_BACKUP_AGE_RECIPIENT is not set: refusing to write an unencrypted backup." >&2; exit 1; }
@@ -26,9 +26,9 @@ PART="$DEST/.blabog-$STAMP.part"
 RC="$DEST/.blabog-$STAMP.rc"
 trap 'rm -f "$PART" "$RC"' EXIT INT TERM
 # sh has no pipefail: the exit code of the ssh side is written to $RC and checked below
-{ ssh "$REMOTE" "docker exec blabog-web python -c \"import sqlite3;s=sqlite3.connect('/data/blabog.db');d=sqlite3.connect('/tmp/weekly.db');s.backup(d);d.close()\" \
+{ ssh "$REMOTE" "K=''; [ -f $APP/data/code-key.json ] && K=code-key.json; docker exec blabog-web python -c \"import sqlite3;s=sqlite3.connect('/data/blabog.db');d=sqlite3.connect('/tmp/weekly.db');s.backup(d);d.close()\" \
   && docker cp blabog-web:/tmp/weekly.db /tmp/weekly.db && docker exec blabog-web rm -f /tmp/weekly.db \
-  && tar -czf - -C /tmp weekly.db -C $APP/data photos; rc=\$?; rm -f /tmp/weekly.db; exit \$rc" && echo 0 > "$RC" || echo 1 > "$RC"; } | age -r "$RECIPIENT" > "$PART"
+  && tar -czf - -C /tmp weekly.db -C $APP/data photos \$K; rc=\$?; rm -f /tmp/weekly.db; exit \$rc" && echo 0 > "$RC" || echo 1 > "$RC"; } | age -r "$RECIPIENT" > "$PART"
 [ "$(cat "$RC" 2>/dev/null)" = 0 ] || { echo "$(date -Is) FAILED: remote backup command failed, nothing kept" >&2; exit 1; }
 mv "$PART" "$DEST/blabog-$STAMP.tar.gz.age"
 chmod 600 "$DEST/blabog-$STAMP.tar.gz.age"

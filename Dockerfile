@@ -10,4 +10,5 @@ USER blabog
 EXPOSE 8000
 # No proxy headers by default: if this port is ever reachable directly, clients can't fake X-Forwarded-For
 # to dodge the login limit. docker-compose.prod.yml turns them on for Caddy's fixed address only.
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-server-header", \
+     "--limit-concurrency", "64", "--timeout-keep-alive", "5"]

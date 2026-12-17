@@ -1,17 +1,50 @@
 # HTTPS in front of the Blåbog app. Caddy gets and renews a Let's Encrypt certificate by itself
 # as soon as the domain in .env (DOMAIN=...) points to this server. No access log is written.
+# Domains with letters like å/æ/ø/ä must be written in punycode in .env,
+# e.g. blåbog.de -> DOMAIN=xn--blbog-nra.de (browsers send that form anyway).
+
+# Global options: slow-connection limits. A client that sends its headers very slowly ("slowloris") or keeps
+# idle connections open is dropped instead of tying up the server. read_body stays generous, because saving a page
+# with 12 photos over a weak phone connection can take several minutes.
+{
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 10m
+			write 10m
+			idle 2m
+		}
+		max_header_size 16KB
+	}
+}
+
 {$DOMAIN} {
 	encode zstd gzip
 	header {
 		Strict-Transport-Security "max-age=31536000"
+		X-Robots-Tag "noindex, nofollow, noarchive"
 		-Server
+		-Via
+	}
+
+	# Bots scan every server for WordPress, PHP, .env and .git files. None of that exists here; answering them
+	# right away with an empty 404 (and closing the connection) keeps them away from the app.
+	@probes {
+		path /.env* /.git* /.aws* /.ssh* /.DS_Store /wp-* /wordpress* /xmlrpc* /phpmyadmin* /pma* /cgi-bin/* /vendor/* /admin* /server-status* /actuator* /boaform* /HNAP1*
+		path *.php *.asp *.aspx *.jsp *.cgi *.env *.sql *.bak *.zip *.tar *.gz *.db *.sqlite
+	}
+	handle @probes {
+		respond 404 {
+			close
+		}
 	}
 
 	# Request size limits (the app enforces the same ones as a second line of defence).
 	# Saving a page: text + up to 12 photos of 15 MB each = 180 MB, so 200 MB.
+	# Pages are addressed by random ids (UUIDs) since 1.7, so the pattern accepts any id without a slash.
 	@page_save {
 		method PUT
-		path_regexp ^/api/pages/[0-9]+$
+		path_regexp ^/api/pages/[^/]+$
 	}
 	request_body @page_save {
 		max_size 200MB
@@ -21,12 +54,20 @@
 		path /api/*
 		not {
 			method PUT
-			path_regexp ^/api/pages/[0-9]+$
+			path_regexp ^/api/pages/[^/]+$
 		}
 	}
 	request_body @api_small {
 		max_size 64KiB
 	}
 
+	# Caddy passes the real client address in X-Forwarded-For (and ignores one sent by the client);
+	# the app trusts it only from Caddy's fixed address, for its login and request limits.
 	reverse_proxy blabog:8000
+}
+
+# www.<domain> just forwards to the main address. Needs its own DNS record (A/AAAA)
+# pointing to this server; without one Caddy only logs a certificate error for www.
+www.{$DOMAIN} {
+	redir https://{$DOMAIN}{uri} permanent
 }

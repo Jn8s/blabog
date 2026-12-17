@@ -7,28 +7,30 @@ Stack: Python (FastAPI, uvicorn, Pillow), SQLite, one static HTML file, Docker.
 ## Run it locally
 
 ```sh
-cp .env.example .env        # fill in the operator details and BLABOG_SECRET=$(openssl rand -hex 32)
+sh deploy/make-env.sh       # makes .env with a random BLABOG_SECRET (mode 600); then fill in the operator details
 mkdir -p data && sudo chown 10001 data
 docker compose up -d --build
 docker logs blabog-web | grep "admin login code"   # first admin code, also in data/admin-code.txt
 ```
 
-Open http://localhost:8080 and log in with the admin code. `data/admin-code.txt` is deleted at that first login. Then press **Redaktion → Ny admin-kode** right away: it gives you a new 12-character code (shown once, store it in your password manager) and the code from the log stops working. The old log line stays in `docker logs` until the container is recreated (`docker compose up -d --force-recreate`), but it is useless by then. Under **Redaktion → Tilføj deltagere** paste participants as `Navn;klasse`, one per line. `examples/participants.txt` has made-up example names to try it out. Classes are set in `CLASSES` at the top of `app.py`.
+Open http://localhost:8080 and log in with the admin code. At this first login Blåbog makes a new random **code key** (256 bits, stored in `data/code-key.json`) and gives you a new 16-character admin code, shown once: store it in your password manager. Redaktion stays closed until that is done. The code from the log and `data/admin-code.txt` stop working (the file is deleted). The old log line stays in `docker logs` until the container is recreated (`docker compose up -d --force-recreate`), but it is useless by then. Under **Redaktion → Tilføj deltagere** paste participants as `Navn;klasse`, one per line. `examples/participants.txt` has made-up example names to try it out. Classes are set in `CLASSES` at the top of `app.py`.
 
 ## Run it on a server with HTTPS
 
-Point a domain at the server, set `DOMAIN` in `.env`, then:
+Point a domain at the server, run `sh deploy/make-env.sh`, fill in `DOMAIN` and the operator details in `.env`, then:
 
 ```sh
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-Caddy gets and renews the certificate by itself. Only ports 80 and 443 need to be open.
+Caddy gets and renews the certificate by itself. Only ports 80 and 443 (and 22 for SSH) need to be open. `deploy/SERVER-HARDENING.md` is the checklist for the server itself (firewall, SSH, updates); `SECURITY.md` explains the keys, limits and what is encrypted.
 
 ## Before launch (TODO for the operator)
 
 - [ ] Fill in the print shop in the privacy policy, section 5, in **both** languages (`static/index.html`, search for `Name der Druckerei, Ort`). Until then it shows as a yellow placeholder.
-- [ ] Set `BLABOG_SECRET` and the operator details in `.env`.
+- [ ] Make `.env` with `deploy/make-env.sh` and fill in the operator details.
+- [ ] Log in once as main admin to make the code key, and store the new admin code.
+- [ ] Go through `deploy/SERVER-HARDENING.md`.
 - [ ] Set up encrypted backups (see "Backups").
 
 ## Configuration (`.env`)
@@ -37,7 +39,8 @@ Caddy gets and renews the certificate by itself. Only ports 80 and 443 need to b
 | --- | --- |
 | `OPERATOR_NAME`, `OPERATOR_STREET`, `OPERATOR_CITY`, `OPERATOR_EMAIL` | Impressum and privacy policy |
 | `SCHOOL_NAME` | "not run by the school" notice |
-| `BLABOG_SECRET` | **required**: key for storing login codes (`openssl rand -hex 32`); keep a copy in your password manager |
+| `BLABOG_SECRET` | **required**: secret for storing login codes, 64 random hex characters (`deploy/make-env.sh` or `openssl rand -hex 32`); the app refuses short or hand-made ones. Keep a copy in your password manager |
+| `RATE_READ_PER_MIN`, `RATE_WRITE_PER_MIN` | optional: requests per address and minute (default 300 reads, 60 writes) |
 | `DOMAIN` | HTTPS setup (`docker-compose.prod.yml`) |
 | `BLABOG_PORT`, `COOKIE_SECURE` | local setup (`docker-compose.yml`) |
 
@@ -55,10 +58,10 @@ Setup: install `age` (`apt install age` / `brew install age`). On your own compu
 Restore:
 
 ```sh
-age -d -i blabog-backup-key.txt blabog-YYYYMMDD-HHMM.tar.gz.age | tar -xz   # gives the .db file and photos/
+age -d -i blabog-backup-key.txt blabog-YYYYMMDD-HHMM.tar.gz.age | tar -xz   # gives the .db file, photos/ and code-key.json
 ```
 
-Stop the container, put the `.db` file as `data/blabog.db` and the photos into `data/photos/`, `chown -R 10001 data`, and start it again with the **same `BLABOG_SECRET`** in `.env` (it is not in the backup). Without it, every participant needs a new code.
+Stop the container, put the `.db` file as `data/blabog.db`, the photos into `data/photos/` and `code-key.json` into `data/`, `chown -R 10001 data`, and start it again with the **same `BLABOG_SECRET`** in `.env` (it is not in the backup). Login codes need both: the code key from the backup and the secret from your password manager. Without either, every participant needs a new code.
 
 Neither script is scheduled by default; the comments at the top show a cron line. All data lives in `data/`, which is ignored by git and Docker. Old unencrypted backups (`*.tar.gz` from 1.5) are not touched; delete them by hand.
 

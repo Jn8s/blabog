@@ -17,9 +17,24 @@ services:
       - OPERATOR_CITY=${OPERATOR_CITY:-}
       - OPERATOR_EMAIL=${OPERATOR_EMAIL:-}
       - SCHOOL_NAME=${SCHOOL_NAME:-}
-    # trust X-Forwarded-For only from Caddy's fixed address, nobody else
+    # trust X-Forwarded-For only from Caddy's fixed address, nobody else. --limit-concurrency answers 503 instead of
+    # piling up work when too many requests arrive at once; short keep-alive frees idle connections.
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers",
-              "--forwarded-allow-ips", "172.30.0.10", "--no-access-log"]
+              "--forwarded-allow-ips", "172.30.0.10", "--no-access-log", "--no-server-header",
+              "--limit-concurrency", "64", "--timeout-keep-alive", "5"]
+    # Container hardening: the file system is read-only except data/ and a small /tmp (uploads are spooled there),
+    # no Linux capabilities, no privilege escalation, and caps on memory, processes and log size, so a bug or a flood
+    # can't take the whole server down.
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     networks:
       web:
         ipv4_address: 172.30.0.20
@@ -27,6 +42,17 @@ services:
     image: caddy:2
     container_name: blabog-caddy
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]  # only to listen on 80/443
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
     ports:
       - "80:80"
       - "443:443"
