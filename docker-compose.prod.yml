@@ -17,6 +17,8 @@ services:
       - OPERATOR_CITY=${OPERATOR_CITY:-}
       - OPERATOR_EMAIL=${OPERATOR_EMAIL:-}
       - SCHOOL_NAME=${SCHOOL_NAME:-}
+      - LAUNCH_AT=${LAUNCH_AT:-}
+      - PREVIEW_KEY=${PREVIEW_KEY:-}
     # trust X-Forwarded-For only from Caddy's fixed address, nobody else. --limit-concurrency answers 503 instead of
     # piling up work when too many requests arrive at once; short keep-alive frees idle connections.
     command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers",

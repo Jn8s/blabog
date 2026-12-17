@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9 (under construction page)
+- New optional launch gate: with `LAUNCH_AT` in `.env` (e.g. `2027-01-01T00:00:00+01:00`) everyone sees "Siden er under opbygning" (`soon.html`, Danish, with Impressum and a short Datenschutz note) and the API answers 503 until that moment. The gate turns itself off at that time.
+- `/vorschau/<PREVIEW_KEY>` sets an HttpOnly preview cookie (30 days) so the operator can use and test the real site before the launch. Wrong keys get 404. `deploy/make-env.sh` fills in a random `PREVIEW_KEY`.
+
 ## 1.8 (launch hardening)
 - **Code key + forced key change at the first admin login.** Login codes are now hashed with a key derived from `BLABOG_SECRET` and a random 256-bit code key in `data/code-key.json` (mode 600, made with `secrets.token_bytes`). New installs and upgrades start without a code key; the main admin's first login shows "Første login: lav en ny nøgle", and Redaktion answers 428 until it is done. The key change also gives the main admin a new 16-character code, so the first-admin code from the log stops working.
 - Redaktion card "Nøgle til login-koder" (main admin): version, fingerprint, "Ny nøgle" at any time, "Glem gammel nøgle". Existing codes keep working after a change and move to the new key at the next login; one old key is kept.

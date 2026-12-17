@@ -16,3 +16,5 @@ services:
       - OPERATOR_CITY=${OPERATOR_CITY:-}
       - OPERATOR_EMAIL=${OPERATOR_EMAIL:-}
       - SCHOOL_NAME=${SCHOOL_NAME:-}
+      - LAUNCH_AT=${LAUNCH_AT:-}
+      - PREVIEW_KEY=${PREVIEW_KEY:-}

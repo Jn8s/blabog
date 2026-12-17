@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.8"
+VERSION = "1.9"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -1110,7 +1110,64 @@ class RateLimit:
         return await self.app(scope, receive, send)
 
 
+class LaunchGate:
+    """Before the official start (LAUNCH_AT in .env, e.g. 2027-01-01T00:00:00+01:00) everyone sees the
+    "under construction" page (soon.html) and the API answers 503. The operator opens
+    /vorschau/<PREVIEW_KEY> once: that sets a preview cookie (HttpOnly, 30 days) and the real site works for that
+    browser. Without LAUNCH_AT nothing is gated; after LAUNCH_AT the gate switches itself off."""
+    OPEN = ("/fonts/", "/robots.txt")
+
+    def __init__(self, app):
+        self.app = app
+        self.at = 0
+        raw = os.environ.get("LAUNCH_AT", "").strip()
+        if raw:
+            from datetime import datetime
+            self.at = int(datetime.fromisoformat(raw).timestamp())
+        self.key = os.environ.get("PREVIEW_KEY", "").strip()
+        if self.key and len(self.key) < 24:
+            print("*** PREVIEW_KEY is shorter than 24 characters: preview link switched off ***", flush=True)
+            self.key = ""
+        self.token = hmac.new(self.key.encode(), b"blabog-preview", hashlib.sha256).hexdigest() if self.key else None
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not self.at or now() >= self.at:
+            return await self.app(scope, receive, send)
+        path = scope["path"]
+        if path.startswith(self.OPEN):
+            return await self.app(scope, receive, send)
+        if self.token and path.startswith("/vorschau/"):
+            if hmac.compare_digest(path[len("/vorschau/"):].encode(), self.key.encode()):
+                cookie = f"blabog_preview={self.token}; Path=/; Max-Age={30 * 86400}; HttpOnly; SameSite=Lax" + ("; Secure" if SECURE else "")
+                return await self.reply(send, 303, b"", [(b"location", b"/"), (b"set-cookie", cookie.encode())])
+            return await self.reply(send, 404, b"", [])
+        if self.token:
+            got = Headers(scope=scope).get("cookie", "")
+            for part in got.split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "blabog_preview" and hmac.compare_digest(v.encode(), self.token.encode()):
+                    return await self.app(scope, receive, send)
+        if path.startswith("/api/"):
+            return await self.reply(send, 503, json.dumps({"detail": "Blåbog åbner 1. januar 2027."}).encode(),
+                                    [(b"content-type", b"application/json")])
+        return await self.reply(send, 200, soon_html().encode(), [(b"content-type", b"text/html; charset=utf-8"),
+                                                                  (b"cache-control", b"no-store")])
+
+    async def reply(self, send, status, body, headers):
+        await send({"type": "http.response.start", "status": status,
+                    "headers": headers + [(b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
+def soon_html():
+    t = (Path(__file__).parent / "soon.html").read_text(encoding="utf-8")
+    for k, v in SITE.items():
+        t = t.replace("{{" + k + "}}", html.escape(v))
+    return t
+
+
 app.add_middleware(BodyLimit)
+app.add_middleware(LaunchGate)
 app.add_middleware(RateLimit)  # added last = runs first
 
 
