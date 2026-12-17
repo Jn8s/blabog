@@ -8,7 +8,7 @@
 #
 # Make the key pair on your own computer, NOT on this server: `age-keygen -o blabog-backup-key.txt`.
 # It prints the public key (age1...) for BLABOG_BACKUP_AGE_RECIPIENT. Keep key.txt offline (and a second copy).
-# Restore: age -d -i blabog-backup-key.txt blabog-STAMP.tar.gz.age | tar -xz   (gives blabog.db + photos/)
+# Restore: age -d -i blabog-backup-key.txt blabog-STAMP.tar.gz.age | tar -xz   (gives blabog.db + photos/ + code-key.json)
 set -eu
 RECIPIENT=${BLABOG_BACKUP_AGE_RECIPIENT:-}
 [ -n "$RECIPIENT" ] || { echo "BLABOG_BACKUP_AGE_RECIPIENT is not set: refusing to write an unencrypted backup." >&2; exit 1; }
@@ -28,7 +28,9 @@ docker cp blabog-web:/tmp/nightly.db "$TMPD/blabog.db"
 docker exec blabog-web rm -f /tmp/nightly.db
 # plaintext only ever goes through the pipe; what lands on disk is encrypted
 # (sh has no pipefail: tar's exit code goes to $RC and is checked)
-{ tar -czf - -C "$TMPD" blabog.db -C "$APP/data" photos && echo 0 > "$RC" || echo 1 > "$RC"; } | age -r "$RECIPIENT" > "$PART"
+# code-key.json (1.8+) is needed to log in after a restore; it is useless without BLABOG_SECRET from .env
+KEYF=""; [ -f "$APP/data/code-key.json" ] && KEYF=code-key.json
+{ tar -czf - -C "$TMPD" blabog.db -C "$APP/data" photos $KEYF && echo 0 > "$RC" || echo 1 > "$RC"; } | age -r "$RECIPIENT" > "$PART"
 [ "$(cat "$RC" 2>/dev/null)" = 0 ] || { echo "$(date -Is) FAILED: tar failed, nothing kept" >&2; exit 1; }
 mv "$PART" "$DEST/blabog-$STAMP.tar.gz.age"
 chmod 600 "$DEST/blabog-$STAMP.tar.gz.age"

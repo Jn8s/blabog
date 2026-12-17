@@ -7,7 +7,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="blabog-test-")
-os.environ["BLABOG_SECRET"] = "a" * 64
+os.environ["BLABOG_SECRET"] = "3f9c2a7be1d04c58a6f2e9b7c3d1a0f48e5b6c7d9a1f2e3b4c5d6e7f8a9b0c1d"
+os.environ["RATE_READ_PER_MIN"] = os.environ["RATE_WRITE_PER_MIN"] = "100000"
 sys.path.insert(0, str(ROOT))
 
 import app as blabog  # noqa: E402
@@ -31,6 +32,10 @@ def admin():
     c = TestClient(blabog.app)
     code = admin_code()
     assert c.post("/api/login", json={"code": code}).status_code == 200
+    if c.get("/api/me").json()["key_setup"]:  # first login: make the code key, get the new admin code
+        r = c.post("/api/admin/key/rotate", json={})
+        assert r.status_code == 200
+        code = r.json()["code"]
     c.code = code
     return c
 
@@ -175,7 +180,11 @@ def test_global_limit(monkeypatch):
     monkeypatch.setattr(blabog, "FAIL_GLOBAL", 20)
     for i in range(20):
         blabog.FAILS[f"10.1.0.{i}"] = [blabog.now()]
-    assert TestClient(blabog.app).post("/api/login", json={"code": "XXXX-XXXX"}).status_code == 429
+    c = TestClient(blabog.app)
+    # an address without a wrong code still gets an answer (nobody can lock the whole class out by flooding) ...
+    assert c.post("/api/login", json={"code": "XXXX-XXXX"}).status_code == 401
+    # ... but once it has failed during the flood, it is stopped too
+    assert c.post("/api/login", json={"code": "XXXX-XXXX"}).status_code == 429
 
 
 def test_ipv6_counts_per_64():
@@ -284,3 +293,96 @@ def test_migration_from_1_6_database(tmp_path):
     out2 = run()
     assert out2.returncode == 0 and "1.7 migration" not in out2.stdout
     assert json.loads(out2.stdout.strip().splitlines()[-1])["anna"]["id"] == res["anna"]["id"]
+
+
+# ---------- 1.8: code key, first-login key change, weak secrets ----------
+def test_weak_secret_refuses_start():
+    for weak in ("a" * 64, "changeme-changeme-changeme-changeme-123"):
+        env = dict(os.environ, BLABOG_SECRET=weak, DATA_DIR=tempfile.mkdtemp(prefix="blabog-weak-"))
+        p = subprocess.run([sys.executable, "-c", "import app"], cwd=ROOT, env=env, capture_output=True, text=True)
+        assert p.returncode != 0 and "openssl rand -hex 32" in p.stdout, weak
+
+
+def test_fresh_install_forces_key_change():
+    """First admin login: Redaktion is closed (428) until the main admin makes a new key; the code from the log and
+    data/admin-code.txt stop working; the key file is private; a second start keeps the key."""
+    d = tempfile.mkdtemp(prefix="blabog-fresh-")
+    script = (
+        "import app, json, os, stat; from fastapi.testclient import TestClient\n"
+        "first=open(os.path.join(os.environ['DATA_DIR'],'admin-code.txt')).read().strip()\n"
+        "c=TestClient(app.app); assert c.post('/api/login',json={'code':first}).status_code==200\n"
+        "me=c.get('/api/me').json(); blocked=c.get('/api/admin/students').status_code\n"
+        "st0=c.get('/api/admin/key').json()\n"
+        "r=c.post('/api/admin/key/rotate',json={}); new=r.json()['code']\n"
+        "after=c.get('/api/admin/students').status_code\n"
+        "old_ok=TestClient(app.app).post('/api/login',json={'code':first}).status_code\n"
+        "new_ok=TestClient(app.app).post('/api/login',json={'code':new}).status_code\n"
+        "mode=stat.S_IMODE(os.stat(app.KEY_FILE).st_mode)\n"
+        "print(json.dumps({'setup':me['key_setup'],'blocked':blocked,'st0':st0,'rot':r.status_code,'after':after,"
+        "'old_ok':old_ok,'new_ok':new_ok,'mode':mode,'len':len(new.replace('-','')),'key':r.json()['key'],"
+        "'file':os.path.exists(os.path.join(os.environ['DATA_DIR'],'admin-code.txt')),'new':new}))\n")
+    env = dict(os.environ, DATA_DIR=d)
+    out = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr + out.stdout
+    import json
+    r = json.loads(out.stdout.strip().splitlines()[-1])
+    assert r["setup"] is True and r["blocked"] == 428 and r["st0"]["setup_needed"] is True
+    assert r["rot"] == 200 and r["after"] == 200 and r["key"]["ver"] == 1 and not r["key"]["setup_needed"]
+    assert r["old_ok"] == 401 and r["new_ok"] == 200 and r["len"] == 16 and r["mode"] == 0o600 and not r["file"]
+    assert r["key"]["fingerprint"] != r["st0"]["fingerprint"]
+    again = ("import app; from fastapi.testclient import TestClient\n"
+             f"c=TestClient(app.app); assert c.post('/api/login',json={{'code':'{r['new']}'}}).status_code==200\n"
+             "assert c.get('/api/me').json()['key_setup'] is False; print(app.KEYS['ver'])\n")
+    out2 = subprocess.run([sys.executable, "-c", again], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert out2.returncode == 0 and out2.stdout.strip().splitlines()[-1] == "1", out2.stderr + out2.stdout
+
+
+def test_key_rotation_keeps_codes_and_forget_old_ends_them(admin):
+    made = admin.post("/api/admin/students", json={"lines": "Rot One;24a\nRot Two;24s"}).json()["created"]
+    one, two = made
+    r = admin.post("/api/admin/key/rotate", json={"force": True})
+    assert r.status_code == 200
+    admin.code = r.json()["code"]
+    st = admin.get("/api/admin/key").json()
+    assert st["on_old"] >= 2 and st["old_ver"] == st["ver"] - 1
+    # "Rot One" logs in with the unchanged code and is moved to the new key
+    assert TestClient(blabog.app).post("/api/login", json={"code": one["code"]}).status_code == 200
+    with blabog.db() as c:
+        kv = c.execute("SELECT key_ver, code_hash FROM students WHERE uid=?", (one["id"],)).fetchone()
+    assert kv[0] == blabog.KEYS["ver"] and kv[1] == blabog.h(one["code"])
+    # a second change while "Rot Two" is still on the old key needs force
+    assert admin.post("/api/admin/key/rotate", json={}).status_code == 409
+    # dropping the old key: "Rot Two" can't log in any more until the committee gives a new code
+    assert admin.post("/api/admin/key/forget-old").json()["old_ver"] is None
+    assert TestClient(blabog.app).post("/api/login", json={"code": two["code"]}).status_code == 401
+    new = admin.post(f"/api/admin/students/{two['id']}/reset").json()["code"]
+    assert TestClient(blabog.app).post("/api/login", json={"code": new}).status_code == 200
+
+
+def test_only_main_admin_changes_key(admin):
+    p = admin.post("/api/admin/students", json={"lines": "Committee Member;24x"}).json()["created"][0]
+    admin.put(f"/api/admin/students/{p['id']}/admin", json={"admin": True})
+    c = TestClient(blabog.app)
+    assert c.post("/api/login", json={"code": p["code"]}).status_code == 200
+    assert c.post("/api/admin/key/rotate", json={}).status_code == 403
+    assert c.post("/api/admin/key/forget-old").status_code == 403
+    assert TestClient(blabog.app).post("/api/admin/key/rotate", json={}).status_code == 401
+
+
+# ---------- 1.8: request limits, robots ----------
+def test_rate_limit_per_address(monkeypatch):
+    monkeypatch.setattr(blabog.RateLimit, "WRITE", 3)
+    c = TestClient(blabog.app, client=("203.0.113.7", 5000))
+    codes = [c.post("/api/logout").status_code for _ in range(4)]
+    assert codes[:3] == [200, 200, 200] and codes[3] == 429
+    assert TestClient(blabog.app, client=("203.0.113.8", 5000)).post("/api/logout").status_code == 200  # others unaffected
+
+
+def test_not_indexed_and_bad_json():
+    c = TestClient(blabog.app)
+    r = c.get("/robots.txt")
+    assert r.status_code == 200 and "Disallow: /" in r.text
+    assert "noindex" in c.get("/").headers["x-robots-tag"]
+    assert "frame-ancestors 'none'" in c.get("/").headers["content-security-policy"]
+    assert c.post("/api/login", content=b"[1,2]", headers={"content-type": "application/json"}).status_code == 400
+    assert c.post("/api/login", content=b"{nope", headers={"content-type": "application/json"}).status_code == 400

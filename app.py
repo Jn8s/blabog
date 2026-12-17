@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.7"
+VERSION = "1.8"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -45,13 +45,26 @@ def now():
     return int(time.time())
 
 
-# BLABOG_SECRET: login codes are stored as HMAC-SHA256 with this key. It lives in .env, not in data/, so a
-# leaked database or backup alone can't be used to guess the codes offline.
+# BLABOG_SECRET: login codes are stored as HMAC-SHA256. It lives in .env, not in data/, so a leaked database or
+# backup alone can't be used to guess the codes offline. From 1.8 the HMAC key is derived from BLABOG_SECRET AND a
+# random code key in data/code-key.json that the main admin replaces at the first login ("Ny nøgle", see below).
 SECRET = os.environ.get("BLABOG_SECRET", "").strip()
-if len(SECRET) < 32:
-    print("*** BLABOG_SECRET is missing or shorter than 32 characters. Blåbog will not start without it. ***\n"
-          "*** Generate one with:  openssl rand -hex 32   and put it in .env as BLABOG_SECRET=...   ***\n"
-          "*** Keep a copy in your password manager: without it, existing login codes stop working.    ***",
+WEAK_SECRETS = {"changeme", "change-me", "secret", "password", "blabog", "example", "test"}
+
+
+def secret_problem(s):
+    """Why a BLABOG_SECRET is not good enough, or '' if it is. Generate one with: openssl rand -hex 32"""
+    if len(s) < 32:
+        return "is missing or shorter than 32 characters"
+    if len(set(s)) < 10 or any(w in s.lower() for w in WEAK_SECRETS):
+        return "looks made up by hand (too few different characters, or a placeholder word)"
+    return ""
+
+
+if secret_problem(SECRET) and os.environ.get("BLABOG_ALLOW_WEAK_SECRET") != "1":
+    print(f"*** BLABOG_SECRET {secret_problem(SECRET)}. Blåbog will not start with it. ***\n"
+          "*** Generate one with:  openssl rand -hex 32   (or run deploy/make-env.sh) and put it in .env.  ***\n"
+          "*** Keep a copy in your password manager: without it, existing login codes stop working.        ***",
           flush=True)
     raise SystemExit(1)
 
@@ -60,8 +73,68 @@ def _norm(code):
     return re.sub(r"[^A-Z0-9]", "", code.upper()).encode()
 
 
+# ---------- code key ----------
+# data/code-key.json holds a random 256-bit key (secrets.token_bytes, the OS's cryptographic random generator) and a
+# version number. The key that hashes login codes is HMAC(BLABOG_SECRET, code key), so it needs BOTH the .env file and
+# this file. Version 0 = no code key yet (only BLABOG_SECRET, like 1.6/1.7): every install and every upgrade starts
+# there, and the admin pages stay closed until the main admin has made a fresh key ("Ny nøgle").
+# After a change the previous key is kept as "old": codes hashed with it still work and are moved to the new key at
+# that person's next login. "Glem gammel nøgle" drops it (and the unkeyed SHA-256 of 1.5 codes) for good.
+KEY_FILE = DATA / "code-key.json"
+
+
+def _load_keys():
+    try:
+        d = json.loads(KEY_FILE.read_text())
+        return {"ver": int(d["ver"]), "key": d.get("key"), "created": d.get("created"), "old": d.get("old")}
+    except FileNotFoundError:
+        return {"ver": 0, "key": None, "created": None, "old": None}
+
+
+def _save_keys(k):
+    tmp = KEY_FILE.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(k, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, KEY_FILE)  # atomic: a crash leaves the old or the new file, never half of one
+
+
+DATA.mkdir(parents=True, exist_ok=True)
+KEYS = _load_keys()
+
+
+def _hmac_key(ver, key_hex):
+    if ver == 0:
+        return SECRET.encode()
+    return hmac.new(SECRET.encode(), b"blabog-code-key:" + bytes.fromhex(key_hex), hashlib.sha256).digest()
+
+
+def _h(code, ver, key_hex):
+    return hmac.new(_hmac_key(ver, key_hex), _norm(code), hashlib.sha256).hexdigest()
+
+
 def h(code):
-    return hmac.new(SECRET.encode(), _norm(code), hashlib.sha256).hexdigest()
+    """Stored form of a login code under the current key."""
+    return _h(code, KEYS["ver"], KEYS["key"])
+
+
+def key_fingerprint(k=None):
+    k = k or KEYS
+    return hashlib.sha256(b"fp:" + _hmac_key(k["ver"], k["key"])).hexdigest()[:12]
+
+
+def code_candidates(code):
+    """(stored hash, key version) pairs a code may be stored under: current key, old key, 1.5's unkeyed SHA-256.
+    The unkeyed one only while version 0 is current or still the old key."""
+    out = [(h(code), KEYS["ver"])]
+    old = KEYS.get("old")
+    if old:
+        out.append((_h(code, old["ver"], old.get("key")), old["ver"]))
+    if KEYS["ver"] == 0 or (old and old["ver"] == 0):
+        out.append((legacy_h(code), 0))
+    return out
 
 
 def legacy_h(code):
@@ -148,15 +221,18 @@ def init():
                 BEGIN UPDATE {t} SET uid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
                   substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) ||
                   substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE id = NEW.id; END""")
+        # 1.8: which code key each login code is stored under (0 = BLABOG_SECRET only, as in 1.6/1.7)
+        if "key_ver" not in [r["name"] for r in c.execute("PRAGMA table_info(students)")]:
+            c.execute("ALTER TABLE students ADD COLUMN key_ver INTEGER NOT NULL DEFAULT 0")
         if not c.execute("SELECT 1 FROM students WHERE admin=1").fetchone():
             code = new_code()
-            c.execute("INSERT INTO students(name,cls,code_hash,admin,created,uid) VALUES(?,?,?,1,?,?)",
-                      ("Admin", "admin", h(code), now(), new_uid()))
+            c.execute("INSERT INTO students(name,cls,code_hash,admin,created,uid,key_ver) VALUES(?,?,?,1,?,?,?)",
+                      ("Admin", "admin", h(code), now(), new_uid(), KEYS["ver"]))
             ADMIN_FILE.write_text(code + "\n")
             ADMIN_FILE.chmod(0o600)
             print(f"*** First admin login code: {code} (also saved in data/admin-code.txt) ***\n"
-                  "*** After the first login: Redaktion -> 'Ny admin-kode', so this code stops working. "
-                  "data/admin-code.txt is deleted at that first login. ***", flush=True)
+                  "*** At the first login Blåbog asks for a new code key and gives you a new admin code; this one stops "
+                  "working then. data/admin-code.txt is deleted at that first login. ***", flush=True)
 
 
 ADMIN_FILE = DATA / "admin-code.txt"
@@ -206,7 +282,10 @@ def client_key(req: Request):
     """Address for the login limit. IPv6 counts per /64 network, because one client usually controls a whole /64
     and could otherwise rotate addresses. uvicorn only takes the address from X-Forwarded-For when the request
     comes from a trusted proxy (--forwarded-allow-ips), so a client cannot dodge the limit with its own header."""
-    ip = req.client.host if req.client else "?"
+    return ip_key(req.client.host if req.client else "?")
+
+
+def ip_key(ip):
     try:
         a = ipaddress.ip_address(ip)
         if a.version == 6:
@@ -216,7 +295,7 @@ def client_key(req: Request):
     return ip
 
 
-def user(req: Request, admin=False):
+def user(req: Request, admin=False, key_setup_ok=False):
     t = req.cookies.get(COOKIE)
     if not t:
         raise HTTPException(401, "Log ind først.")
@@ -227,7 +306,23 @@ def user(req: Request, admin=False):
         raise HTTPException(401, "Log ind igen.")
     if admin and not r["admin"]:
         raise HTTPException(403, "Kun for redaktionen.")
+    if admin and KEYS["ver"] == 0 and not key_setup_ok:
+        # fresh install or upgrade: nothing in Redaktion works until the main admin has made a new code key
+        raise HTTPException(428, "Hovedadministratoren skal først lave en ny nøgle (vises ved næste login).")
     return dict(r)
+
+
+async def json_body(req: Request):
+    """Request body as a JSON object; 400 (not 500) for anything else."""
+    try:
+        b = await req.json()
+    except HTTPException:  # e.g. 413 from BodyLimit while the body was read
+        raise
+    except Exception:
+        raise HTTPException(400, "Ugyldige data.")
+    if not isinstance(b, dict):
+        raise HTTPException(400, "Ugyldige data.")
+    return b
 
 
 @app.post("/api/login")
@@ -235,17 +330,19 @@ async def login(req: Request, resp: Response):
     ip = client_key(req)
     prune_fails()
     f = FAILS.get(ip, [])
-    if len(f) >= FAIL_LIMIT or sum(len(x) for x in FAILS.values()) >= FAIL_GLOBAL:
+    # Global limit: once 300 wrong codes came in within 10 minutes, every address that has failed in that time is
+    # stopped. Addresses without a wrong code still get in, so nobody can lock the whole class out by flooding.
+    if len(f) >= FAIL_LIMIT or (f and sum(len(x) for x in FAILS.values()) >= FAIL_GLOBAL):
         raise HTTPException(429, "For mange forsøg. Vent 10 minutter.")
-    body = await req.json()
+    body = await json_body(req)
     with db() as c:
         code = str(body.get("code", ""))[:64]
-        r = c.execute("SELECT id,cls FROM students WHERE code_hash=?", (h(code),)).fetchone()
-        if not r:
-            # code from 1.5 or earlier: accept it once and store the keyed hash instead (no lockout, no manual migration)
-            r = c.execute("SELECT id,cls FROM students WHERE code_hash=?", (legacy_h(code),)).fetchone()
-            if r:
-                c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), r["id"]))
+        cands = code_candidates(code)
+        r = c.execute(f"SELECT id,cls,code_hash FROM students WHERE code_hash IN ({','.join('?' * len(cands))})",
+                      [x for x, _ in cands]).fetchone()
+        if r and r["code_hash"] != cands[0][0]:
+            # stored under the old key (or 1.5's unkeyed hash): move it to the current key, nobody needs a new code
+            c.execute("UPDATE students SET code_hash=?, key_ver=? WHERE id=?", (cands[0][0], KEYS["ver"], r["id"]))
         if not r:
             FAILS[ip] = f + [now()]
             prune_fails()  # keeps the dict within FAIL_MAX_IPS
@@ -278,7 +375,8 @@ def me(req: Request):
         lock = lock_state(c)
         inbox = inbox_counts(c, u)
     return {"id": u["uid"], "name": u["name"], "cls": u["cls"], "admin": bool(u["admin"]), "can_edit": ids,
-            "version": VERSION, "lock": lock, "inbox": inbox}
+            "version": VERSION, "lock": lock, "inbox": inbox,
+            "key_setup": bool(u["admin"]) and KEYS["ver"] == 0}
 
 
 # ---------- inbox ----------
@@ -388,7 +486,7 @@ def reaction_list(c, u, sid):
 @app.post("/api/pages/{uid}/react")
 async def react(uid: str, req: Request):
     u = user(req)
-    emoji = str((await req.json()).get("emoji", ""))
+    emoji = str((await json_body(req)).get("emoji", ""))
     if emoji not in REACTIONS:
         raise HTTPException(400, "Ukendt reaktion.")
     with db() as c:
@@ -408,7 +506,7 @@ def request_state(c, u, sid):
 @app.post("/api/pages/{uid}/request-access")
 async def request_access(uid: str, req: Request):
     u = user(req)
-    note = str((await req.json()).get("note", "")).strip()
+    note = str((await json_body(req)).get("note", "")).strip()
     if len(note) > 300:
         raise HTTPException(400, "Højst 300 tegn.")
     with db() as c:
@@ -430,7 +528,7 @@ async def request_access(uid: str, req: Request):
 @app.post("/api/pages/{uid}/report")
 async def report_page(uid: str, req: Request):
     u = user(req)
-    reason = str((await req.json()).get("reason", "")).strip()
+    reason = str((await json_body(req)).get("reason", "")).strip()
     if len(reason) < 5:
         raise HTTPException(400, "Skriv kort, hvad der er galt (mindst 5 tegn).")
     if len(reason) > 500:
@@ -673,7 +771,7 @@ def resolve_report(rid: int, req: Request):
 @app.put("/api/admin/lock")
 async def set_lock(req: Request):
     user(req, admin=True)
-    body = await req.json()
+    body = await json_body(req)
     try:
         at = int(body.get("lock_at") or 0)
     except Exception:
@@ -705,7 +803,7 @@ def admin_students(req: Request):
 @app.put("/api/admin/students/{uid}/permissions")
 async def set_permissions(uid: str, req: Request):
     u = user(req, admin=True)
-    body = await req.json()
+    body = await json_body(req)
     try:
         uids = {str(x) for x in body.get("can_edit", [])}
     except Exception:
@@ -726,7 +824,7 @@ async def set_permissions(uid: str, req: Request):
 @app.put("/api/admin/students/{uid}/admin")
 async def set_admin(uid: str, req: Request):
     u = user(req, admin=True)
-    make = bool((await req.json()).get("admin"))
+    make = bool((await json_body(req)).get("admin"))
     with db() as c:
         r = c.execute("SELECT id,cls FROM students WHERE uid=?", (uid,)).fetchone()
         if not r:
@@ -742,7 +840,7 @@ async def set_admin(uid: str, req: Request):
 @app.post("/api/admin/students")
 async def add_students(req: Request):
     user(req, admin=True)
-    body = await req.json()
+    body = await json_body(req)
     out, errors = [], []
     with db() as c:
         for line in str(body.get("lines", "")).splitlines():
@@ -757,7 +855,8 @@ async def add_students(req: Request):
                 continue
             code = new_code()
             uid = new_uid()
-            c.execute("INSERT INTO students(name,cls,code_hash,created,uid) VALUES(?,?,?,?,?)", (name, cls, h(code), now(), uid))
+            c.execute("INSERT INTO students(name,cls,code_hash,created,uid,key_ver) VALUES(?,?,?,?,?,?)",
+                      (name, cls, h(code), now(), uid, KEYS["ver"]))
             out.append({"id": uid, "name": name, "cls": cls, "code": code})
     return {"created": out, "errors": errors}
 
@@ -770,7 +869,7 @@ def reset_code(uid: str, req: Request):
         r = c.execute("SELECT id,name,cls FROM students WHERE uid=?", (uid,)).fetchone()
         if not r or r["cls"] == "admin":
             raise HTTPException(404, "Ikke fundet.")
-        c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), r["id"]))
+        c.execute("UPDATE students SET code_hash=?, key_ver=? WHERE id=?", (h(code), KEYS["ver"], r["id"]))
         c.execute("DELETE FROM sessions WHERE student_id=?", (r["id"],))
     return {"name": r["name"], "cls": r["cls"], "code": code}
 
@@ -785,10 +884,82 @@ def new_admin_code(req: Request):
     code = new_code(3)
     t = hashlib.sha256(req.cookies.get(COOKIE, "").encode()).hexdigest()
     with db() as c:
-        c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), u["id"]))
+        c.execute("UPDATE students SET code_hash=?, key_ver=? WHERE id=?", (h(code), KEYS["ver"], u["id"]))
         c.execute("DELETE FROM sessions WHERE student_id=? AND token!=?", (u["id"], t))
     ADMIN_FILE.unlink(missing_ok=True)
     return {"name": u["name"], "cls": u["cls"], "code": code}
+
+
+# ---------- code key: status, change, forget the old one ----------
+def key_status(c):
+    old = KEYS.get("old")
+    on_old = c.execute("SELECT COUNT(*) FROM students WHERE key_ver!=?", (KEYS["ver"],)).fetchone()[0]
+    return {"ver": KEYS["ver"], "fingerprint": key_fingerprint(), "created": KEYS.get("created"),
+            "old_ver": old["ver"] if old else None, "on_old": on_old,
+            "setup_needed": KEYS["ver"] == 0}
+
+
+@app.get("/api/admin/key")
+def get_key_status(req: Request):
+    user(req, admin=True, key_setup_ok=True)
+    with db() as c:
+        return key_status(c)
+
+
+@app.post("/api/admin/key/rotate")
+async def rotate_key(req: Request):
+    """'Ny nøgle': a fresh random code key (256 bits from secrets.token_bytes). The main admin gets a new code at the
+    same time (the first-admin code from the log stops working), and its other sessions end. Everybody else keeps
+    their code: it is moved to the new key at their next login. Only one old key is kept, so if people are still on
+    the previous old key, the call needs {"force": true} and their codes stop working (Redaktion can give new ones)."""
+    u = user(req, admin=True, key_setup_ok=True)
+    if u["cls"] != "admin":
+        raise HTTPException(403, "Kun hovedadministratoren kan gøre det.")
+    body = await json_body(req)
+    global KEYS
+    with db() as c:
+        old = KEYS.get("old")
+        stranded = c.execute("SELECT COUNT(*) FROM students WHERE key_ver=? AND id!=?",
+                             (old["ver"], u["id"])).fetchone()[0] if old else 0
+        if stranded and not body.get("force"):
+            raise HTTPException(409, f"{stranded} deltagere har stadig den forrige gamle nøgle. Deres koder holder op "
+                                     "med at virke, hvis du laver en ny nøgle nu.")
+        new = {"ver": KEYS["ver"] + 1, "key": secrets.token_bytes(32).hex(), "created": now(),
+               "old": {"ver": KEYS["ver"], "key": KEYS["key"]}}
+        _save_keys(new)  # first the file: if anything below fails, every code still works via the old key
+        KEYS = new
+        code = new_code(4)
+        t = hashlib.sha256(req.cookies.get(COOKIE, "").encode()).hexdigest()
+        c.execute("UPDATE students SET code_hash=?, key_ver=? WHERE id=?", (h(code), KEYS["ver"], u["id"]))
+        c.execute("DELETE FROM sessions WHERE student_id=? AND token!=?", (u["id"], t))
+        status = key_status(c)
+    ADMIN_FILE.unlink(missing_ok=True)
+    print(f"*** Code key changed to version {KEYS['ver']} (fingerprint {key_fingerprint()}) ***", flush=True)
+    return {"name": u["name"], "cls": u["cls"], "code": code, "key": status}
+
+
+@app.post("/api/admin/key/forget-old")
+def forget_old_key(req: Request):
+    """Drop the old code key for good. Codes still stored under it (and 1.5's unkeyed hashes) stop working."""
+    u = user(req, admin=True)
+    if u["cls"] != "admin":
+        raise HTTPException(403, "Kun hovedadministratoren kan gøre det.")
+    global KEYS
+    if KEYS.get("old"):
+        KEYS = {**KEYS, "old": None}
+        _save_keys(KEYS)
+    with db() as c:
+        return key_status(c)
+
+
+def reset_main_admin():
+    """For a terminal on the server when the main admin code is lost:
+    docker compose -f docker-compose.prod.yml exec blabog python -c "import app; print(app.reset_main_admin())" """
+    code = new_code(4)
+    with db() as c:
+        c.execute("UPDATE students SET code_hash=?, key_ver=? WHERE cls='admin'", (h(code), KEYS["ver"]))
+        c.execute("DELETE FROM sessions WHERE student_id IN (SELECT id FROM students WHERE cls='admin')")
+    return code
 
 
 @app.delete("/api/admin/students/{uid}")
@@ -839,7 +1010,7 @@ def export(req: Request):
 @app.post("/api/admin/wipe")
 async def wipe(req: Request):
     user(req, admin=True)
-    if (await req.json()).get("confirm") != "SLET ALT":
+    if (await json_body(req)).get("confirm") != "SLET ALT":
         raise HTTPException(400, 'Skriv "SLET ALT" for at bekræfte.')
     with db() as c:
         c.execute("DELETE FROM page_photos")
@@ -898,7 +1069,49 @@ class BodyLimit:
         await send({"type": "http.response.body", "body": body})
 
 
+class RateLimit:
+    """Requests per client address and minute, in memory (pure ASGI, runs before anything is parsed). A normal visit
+    needs a few dozen requests a minute; a script hammering the site gets 429 instead of tying up the server.
+    Caddy sets the real client address (see client_key); IPv6 counts per /64."""
+    WINDOW = 60
+    READ = int(os.environ.get("RATE_READ_PER_MIN", "300"))   # GET/HEAD, incl. photos and static files
+    WRITE = int(os.environ.get("RATE_WRITE_PER_MIN", "60"))  # POST/PUT/DELETE
+    MAX_KEYS = 20_000
+    MSG = json.dumps({"detail": "For mange forespørgsler på kort tid. Vent et minut, og prøv igen."}).encode()
+
+    def __init__(self, app):
+        self.app = app
+        self.hits = {}  # (address, "r"/"w") -> [window start, count]
+        self.swept = now()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        kind = "r" if scope["method"] in ("GET", "HEAD") else "w"
+        ip = scope.get("client")[0] if scope.get("client") else "?"
+        key = (ip_key(ip), kind)
+        t = now()
+        if t - self.swept >= self.WINDOW:  # drop finished windows, so no address stays in memory for long (max ~2 min)
+            self.hits = {k: v for k, v in self.hits.items() if t - v[0] < self.WINDOW}
+            self.swept = t
+        w = self.hits.get(key)
+        if not w or t - w[0] >= self.WINDOW:
+            if len(self.hits) >= self.MAX_KEYS:
+                self.hits = {k: v for k, v in self.hits.items() if t - v[0] < self.WINDOW}
+                if len(self.hits) >= self.MAX_KEYS:  # still full: this many addresses at once, start over
+                    self.hits.clear()
+            w = self.hits[key] = [t, 0]
+        w[1] += 1
+        if w[1] > (self.READ if kind == "r" else self.WRITE):
+            await send({"type": "http.response.start", "status": 429,
+                        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(self.MSG)).encode()),
+                                    (b"retry-after", str(max(1, self.WINDOW - (t - w[0]))).encode())]})
+            return await send({"type": "http.response.body", "body": self.MSG})
+        return await self.app(scope, receive, send)
+
+
 app.add_middleware(BodyLimit)
+app.add_middleware(RateLimit)  # added last = runs first
 
 
 @app.middleware("http")
@@ -909,7 +1122,11 @@ async def headers(req: Request, call_next):
     r.headers["X-Frame-Options"] = "DENY"
     r.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     r.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-    r.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    r.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    r.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"  # a private yearbook: keep it out of search engines
+    r.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; "
+                                              "script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; "
+                                              "frame-ancestors 'none'")
     return r
 
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.8 (launch hardening)
+- **Code key + forced key change at the first admin login.** Login codes are now hashed with a key derived from `BLABOG_SECRET` and a random 256-bit code key in `data/code-key.json` (mode 600, made with `secrets.token_bytes`). New installs and upgrades start without a code key; the main admin's first login shows "Første login: lav en ny nøgle", and Redaktion answers 428 until it is done. The key change also gives the main admin a new 16-character code, so the first-admin code from the log stops working.
+- Redaktion card "Nøgle til login-koder" (main admin): version, fingerprint, "Ny nøgle" at any time, "Glem gammel nøgle". Existing codes keep working after a change and move to the new key at the next login; one old key is kept.
+- `BLABOG_SECRET` must look random: the app refuses short ones, ones with fewer than 10 different characters and placeholder words. New `deploy/make-env.sh` makes `.env` with a random secret (mode 600).
+- Request limit per address: 300 reads and 60 writes a minute (429 after that), counters only in memory for about 2 minutes. Privacy policy (both languages, "Stand" 17 Dec 2026) mentions it.
+- Login flood no longer locks everyone out: after 300 wrong codes in 10 minutes only addresses that sent a wrong code are stopped.
+- Caddy: fixed the upload limit for page saves (the pattern still expected numeric ids from before 1.7, so saving photos would have hit the 64 KB limit); slow-client timeouts and a 16 KB header limit; scanner paths (`/.env`, `/.git`, `/wp-*`, `*.php`, ...) get an empty 404; `X-Robots-Tag: noindex`; `Via` header removed. Includes the www redirect and punycode note from the open Caddy PR.
+- uvicorn: `--limit-concurrency 64`, `--timeout-keep-alive 5`, no `Server` header.
+- Production containers: read-only file system, small `/tmp` tmpfs, all capabilities dropped (Caddy keeps `NET_BIND_SERVICE`), `no-new-privileges`, memory/process limits, log rotation.
+- Headers: CSP adds `object-src 'none'`, `base-uri 'none'`, `form-action 'self'`, `frame-ancestors 'none'`; `Cross-Origin-Resource-Policy: same-origin`; `robots.txt` disallows everything.
+- Fonts are checked against fixed SHA-256 hashes at build time.
+- Backups include `code-key.json` (still useless without `BLABOG_SECRET`). `.dockerignore`/`.gitignore` also keep backups, keys and `.env.*` files out.
+- Invalid JSON bodies get 400 instead of 500. New `app.reset_main_admin()` for a lost main admin code.
+- `SECURITY.md` rewritten (keys table, limits, what is encrypted); new `deploy/SERVER-HARDENING.md`.
+- Tests for the key change, rotation, weak secrets, request limits, robots and bad JSON (30 tests).
+
 ## 1.7 (random ids)
 - People and photos get a random public id (UUID v4). Links (`#elev-…`), API paths (`/api/pages/…`, `/api/photos/…`, `/api/admin/students/…`) and every id the API returns use it, so pages and photos can no longer be found by counting 1, 2, 3. Numeric ids are refused with 404.
 - The integer ids stay as internal database keys; they never leave the server.
