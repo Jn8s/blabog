@@ -71,9 +71,13 @@ services:
         ipv4_address: 172.30.0.10
 networks:
   web:
+    # IPv6 on the inner network too: without it Docker forwards IPv6 visitors through a helper process and Caddy
+    # sees every one of them as the same internal address (one shared request limit, CF-Connecting-IP not trusted).
+    enable_ipv6: true
     ipam:
       config:
         - subnet: 172.30.0.0/24
+        - subnet: fd42:b1a0:b06::/64
 volumes:
   caddy_data:
   caddy_config:

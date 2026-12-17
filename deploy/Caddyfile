@@ -61,9 +61,13 @@
 		max_size 64KiB
 	}
 
-	# Caddy passes the real client address in X-Forwarded-For (and ignores one sent by the client);
-	# the app trusts it only from Caddy's fixed address, for its login and request limits.
-	reverse_proxy blabog:8000
+	# Caddy sends the app exactly one address in X-Forwarded-For: the connecting visitor's. Whatever the client sent
+	# is dropped.
+	# The app trusts the header only from Caddy's fixed address, for its login and request limits.
+	# The app's fixed IPv4 address, so Caddy never dials it over IPv6 (uvicorn listens on IPv4 only).
+	reverse_proxy 172.30.0.20:8000 {
+		header_up X-Forwarded-For {client_ip}
+	}
 }
 
 # www.<domain> just forwards to the main address. Needs its own DNS record (A/AAAA)
