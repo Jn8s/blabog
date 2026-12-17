@@ -1,9 +1,9 @@
 # Changelog
 
-## 1.9.3 (Cloudflare in front)
-- Caddy trusts `CF-Connecting-IP` only from Cloudflare's published address ranges (`trusted_proxies` + `client_ip_headers`) and sends the app exactly one address in `X-Forwarded-For`. Login fail limits and request limits now count the real visitor, not a Cloudflare node; a client that sends the header directly is ignored.
-- The inner Docker network has IPv6, so IPv6 visitors keep their own address instead of all sharing Docker's gateway address. Caddy reaches the app by its fixed IPv4 address.
-- Privacy policy (German and Danish, "Stand" 18 Dec 2026) and the short note on the under-construction page: Cloudflare, Inc. (USA) as processor, TLS ends at Cloudflare, possible US transfer (EU-US Data Privacy Framework + standard contractual clauses), possible security cookie.
+## 1.9.3 (IPv6 visitors)
+- The inner Docker network has IPv6, so IPv6 visitors keep their own address. Before, Docker forwarded them through a helper process and the app saw all of them as one internal address, so they shared one login fail limit and one request limit.
+- Caddy reaches the app by its fixed IPv4 address and sends it exactly one address in `X-Forwarded-For` (`{client_ip}`); anything the client sent is dropped.
+- Cloudflare was tried as a proxy and left out on purpose: DNS only, so no visitor traffic passes through it and the privacy policy is unchanged.
 
 ## 1.9.2 (version label)
 - Footer says "Version 1.9.2" instead of "Prototype version 1.9". After login it shows the version the server reports, so it no longer goes out of date.
