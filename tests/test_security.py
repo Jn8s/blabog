@@ -386,3 +386,30 @@ def test_not_indexed_and_bad_json():
     assert "frame-ancestors 'none'" in c.get("/").headers["content-security-policy"]
     assert c.post("/api/login", content=b"[1,2]", headers={"content-type": "application/json"}).status_code == 400
     assert c.post("/api/login", content=b"{nope", headers={"content-type": "application/json"}).status_code == 400
+
+
+# ---------- 1.9: "under construction" page before the launch date ----------
+def test_launch_gate_and_preview_link():
+    script = (
+        "import app; from fastapi.testclient import TestClient\n"
+        "c=TestClient(app.app)\n"
+        "r=c.get('/'); assert r.status_code==200 and 'under opbygning' in r.text and 'Max Mustermann' in r.text, r.text[:200]\n"
+        "assert '{{' not in r.text and 'noindex' in r.headers['x-robots-tag']\n"
+        "assert c.get('/app.js').text.count('under opbygning')==1\n"
+        "assert c.post('/api/login',json={'code':'X'}).status_code==503\n"
+        "assert c.get('/fonts/x.woff2').status_code==404 and c.get('/robots.txt').status_code==200\n"
+        "assert c.get('/vorschau/wrong-key-wrong-key-wrong').status_code==404\n"
+        "r=c.get('/vorschau/preview-key-0123456789abcdef', follow_redirects=False); assert r.status_code==303\n"
+        "assert 'HttpOnly' in r.headers['set-cookie']\n"
+        "r=c.get('/'); assert 'under opbygning' not in r.text and 'app.js' in r.text\n"
+        "assert c.post('/api/login',json={'code':'X'}).status_code==401\n"
+        "print('ok')\n")
+    env = dict(os.environ, DATA_DIR=tempfile.mkdtemp(prefix="blabog-gate-"), LAUNCH_AT="2099-01-01T00:00:00+01:00",
+               PREVIEW_KEY="preview-key-0123456789abcdef")
+    out = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr + out.stdout
+    # after the launch time the gate is gone without a restart of anything else
+    env["LAUNCH_AT"] = "2020-01-01T00:00:00+01:00"
+    past = "import app; from fastapi.testclient import TestClient\nr=TestClient(app.app).get('/'); print('under opbygning' in r.text)\n"
+    out = subprocess.run([sys.executable, "-c", past], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert out.stdout.strip().endswith("False"), out.stderr + out.stdout

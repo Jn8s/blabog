@@ -25,6 +25,10 @@ if grep -q '^BLABOG_SECRET=' .env; then
 else
   printf '\nBLABOG_SECRET=%s\n' "$SECRET" >> .env
 fi
+if grep -q '^PREVIEW_KEY=$' .env; then
+  PK=$(openssl rand -hex 16 2>/dev/null || od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+  sed -i.bak "s/^PREVIEW_KEY=$/PREVIEW_KEY=$PK/" .env && rm -f .env.bak
+fi
 chmod 600 .env
 echo "Wrote a new BLABOG_SECRET to .env (mode 600). Copy this line into your password manager now:"
 echo "BLABOG_SECRET=$SECRET"
