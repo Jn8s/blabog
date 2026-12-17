@@ -6,7 +6,7 @@ nobody can edit their own page.
 Storage: SQLite database + photo folder in DATA_DIR (mounted volume).
 Login: one personal code per student, created by an admin.
 """
-import csv, hashlib, hmac, html, io, ipaddress, json, os, re, secrets, sqlite3, threading, time, warnings, zipfile
+import csv, hashlib, hmac, html, io, ipaddress, json, os, re, secrets, sqlite3, threading, time, uuid, warnings, zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.6"
+VERSION = "1.7"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -69,6 +69,12 @@ def legacy_h(code):
     return hashlib.sha256(_norm(code)).hexdigest()
 
 
+def new_uid():
+    """Random public id (UUID v4) for people and photos. Links and the API only use these, never the row numbers,
+    so nobody can guess other pages or photos by counting (/api/pages/1, /2, ...)."""
+    return str(uuid.uuid4())
+
+
 def new_code(groups=2):
     s = "".join(secrets.choice(ALPH) for _ in range(4 * groups))
     return "-".join(s[i:i + 4] for i in range(0, len(s), 4))
@@ -92,13 +98,13 @@ def init():
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript("""
         CREATE TABLE IF NOT EXISTS students(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, cls TEXT NOT NULL,
-          code_hash TEXT UNIQUE, admin INTEGER DEFAULT 0, created INTEGER);
+          code_hash TEXT UNIQUE, admin INTEGER DEFAULT 0, created INTEGER, uid TEXT);
         CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, student_id INTEGER REFERENCES students(id) ON DELETE CASCADE, expires INTEGER);
         CREATE TABLE IF NOT EXISTS pages(student_id INTEGER PRIMARY KEY REFERENCES students(id) ON DELETE CASCADE,
           text TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 0, consent_photos INTEGER DEFAULT 0,
           updated INTEGER, updated_by INTEGER REFERENCES students(id) ON DELETE SET NULL);
         CREATE TABLE IF NOT EXISTS page_photos(id INTEGER PRIMARY KEY AUTOINCREMENT, student_id INTEGER REFERENCES students(id) ON DELETE CASCADE,
-          file TEXT NOT NULL, pos INTEGER, created INTEGER, uploaded_by INTEGER REFERENCES students(id) ON DELETE SET NULL);
+          file TEXT NOT NULL, pos INTEGER, created INTEGER, uploaded_by INTEGER REFERENCES students(id) ON DELETE SET NULL, uid TEXT);
         CREATE TABLE IF NOT EXISTS reactions(student_id INTEGER REFERENCES students(id) ON DELETE CASCADE,
           user_id INTEGER REFERENCES students(id) ON DELETE CASCADE, emoji TEXT NOT NULL, created INTEGER,
           PRIMARY KEY(student_id, user_id, emoji));
@@ -125,10 +131,27 @@ def init():
                 c.execute("DROP TABLE photos")
             c.execute("DROP TABLE messages")
             print("*** v1.1 migration: old v1.0 texts and photos removed ***", flush=True)
+        # 1.6 -> 1.7: random public ids. The integer ids stay as internal keys (all references use them), every
+        # person and photo gets a UUID next to it. Existing rows are filled in here, so links change once but
+        # logins, pages, photos and rights stay as they are.
+        for t in ("students", "page_photos"):
+            if "uid" not in [r["name"] for r in c.execute(f"PRAGMA table_info({t})")]:
+                c.execute(f"ALTER TABLE {t} ADD COLUMN uid TEXT")
+            missing = c.execute(f"SELECT id FROM {t} WHERE uid IS NULL OR uid=''").fetchall()
+            for r in missing:
+                c.execute(f"UPDATE {t} SET uid=? WHERE id=?", (new_uid(), r["id"]))
+            if missing:
+                print(f"*** 1.7 migration: random ids for {len(missing)} rows in {t} ***", flush=True)
+            c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {t}_uid ON {t}(uid)")
+            # safety net for rows added by hand (sqlite3 shell, scripts): they get a random UUID v4 as well
+            c.execute(f"""CREATE TRIGGER IF NOT EXISTS {t}_uid_fill AFTER INSERT ON {t} WHEN NEW.uid IS NULL OR NEW.uid=''
+                BEGIN UPDATE {t} SET uid = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' ||
+                  substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) ||
+                  substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE id = NEW.id; END""")
         if not c.execute("SELECT 1 FROM students WHERE admin=1").fetchone():
             code = new_code()
-            c.execute("INSERT INTO students(name,cls,code_hash,admin,created) VALUES(?,?,?,1,?)",
-                      ("Admin", "admin", h(code), now()))
+            c.execute("INSERT INTO students(name,cls,code_hash,admin,created,uid) VALUES(?,?,?,1,?,?)",
+                      ("Admin", "admin", h(code), now(), new_uid()))
             ADMIN_FILE.write_text(code + "\n")
             ADMIN_FILE.chmod(0o600)
             print(f"*** First admin login code: {code} (also saved in data/admin-code.txt) ***\n"
@@ -250,10 +273,11 @@ def logout(req: Request, resp: Response):
 def me(req: Request):
     u = user(req)
     with db() as c:
-        ids = [r[0] for r in c.execute("SELECT student_id FROM editors WHERE editor_id=?", (u["id"],))]
+        ids = [r[0] for r in c.execute("SELECT s.uid FROM editors e JOIN students s ON s.id=e.student_id WHERE e.editor_id=?",
+                                       (u["id"],))]
         lock = lock_state(c)
         inbox = inbox_counts(c, u)
-    return {"id": u["id"], "name": u["name"], "cls": u["cls"], "admin": bool(u["admin"]), "can_edit": ids,
+    return {"id": u["uid"], "name": u["name"], "cls": u["cls"], "admin": bool(u["admin"]), "can_edit": ids,
             "version": VERSION, "lock": lock, "inbox": inbox}
 
 
@@ -276,7 +300,7 @@ def inbox(req: Request):
     u = user(req)
     with db() as c:
         seen = int(setting(c, f"inbox_seen_{u['id']}", "0") or 0)
-        rows = [dict(r) for r in c.execute("""SELECT a.id,a.student_id,s.name student,s.cls,a.status,a.created,a.decided
+        rows = [dict(r) for r in c.execute("""SELECT a.id,s.uid student_id,s.name student,s.cls,a.status,a.created,a.decided
             FROM access_requests a JOIN students s ON s.id=a.student_id WHERE a.requester_id=? ORDER BY a.id DESC LIMIT 50""",
             (u["id"],))]
         for r in rows:
@@ -296,13 +320,22 @@ def inbox_seen(req: Request):
 def students(req: Request):
     user(req)
     with db() as c:
-        rows = c.execute("""SELECT s.id,s.name,s.cls,LENGTH(COALESCE(p.text,'')) chars,
+        rows = c.execute("""SELECT s.uid id,s.name,s.cls,LENGTH(COALESCE(p.text,'')) chars,
             (SELECT COUNT(*) FROM page_photos f WHERE f.student_id=s.id) photos
             FROM students s LEFT JOIN pages p ON p.student_id=s.id WHERE s.cls!='admin'""").fetchall()
     return [dict(r) for r in rows]
 
 
 # ---------- pages ----------
+def sid_of(c, uid, admins=False):
+    """Internal row id for a public id from a URL or request body. 404 if there is no such person
+    (the main admin has no page, so it is only found where admins=True)."""
+    r = c.execute("SELECT id FROM students WHERE uid=?" + ("" if admins else " AND cls!='admin'"), (str(uid),)).fetchone()
+    if not r:
+        raise HTTPException(404, "Ikke fundet.")
+    return r["id"]
+
+
 def can_edit(c, u, sid, ignore_lock=False):
     if u["id"] == sid:  # nobody edits their own page, admins included
         return False
@@ -314,7 +347,7 @@ def can_edit(c, u, sid, ignore_lock=False):
 
 
 def page_dict(c, u, sid):
-    s = c.execute("SELECT id,name,cls FROM students WHERE id=? AND cls!='admin'", (sid,)).fetchone()
+    s = c.execute("SELECT uid id,name,cls FROM students WHERE id=? AND cls!='admin'", (sid,)).fetchone()
     if not s:
         raise HTTPException(404, "Ikke fundet.")
     p = c.execute("""SELECT p.*, b.name updated_by_name FROM pages p LEFT JOIN students b ON b.id=p.updated_by
@@ -322,7 +355,7 @@ def page_dict(c, u, sid):
     edit = can_edit(c, u, sid)
     d = {"student": dict(s), "text": p["text"] if p else "", "version": p["version"] if p else 0,
          "updated": p["updated"] if p else None,
-         "photos": [r["id"] for r in c.execute("SELECT id FROM page_photos WHERE student_id=? ORDER BY pos", (sid,))],
+         "photos": [r["uid"] for r in c.execute("SELECT uid FROM page_photos WHERE student_id=? ORDER BY pos", (sid,))],
          "can_edit": edit, "own": u["id"] == sid,
          "locked_out": (not edit) and can_edit(c, u, sid, ignore_lock=True),
          "request": None if edit else request_state(c, u, sid),
@@ -334,11 +367,11 @@ def page_dict(c, u, sid):
     return d
 
 
-@app.get("/api/pages/{sid}")
-def get_page(sid: int, req: Request):
+@app.get("/api/pages/{uid}")
+def get_page(uid: str, req: Request):
     u = user(req)
     with db() as c:
-        return page_dict(c, u, sid)
+        return page_dict(c, u, sid_of(c, uid))
 
 
 def reaction_list(c, u, sid):
@@ -352,14 +385,14 @@ def reaction_list(c, u, sid):
     return out
 
 
-@app.post("/api/pages/{sid}/react")
-async def react(sid: int, req: Request):
+@app.post("/api/pages/{uid}/react")
+async def react(uid: str, req: Request):
     u = user(req)
     emoji = str((await req.json()).get("emoji", ""))
     if emoji not in REACTIONS:
         raise HTTPException(400, "Ukendt reaktion.")
     with db() as c:
-        page_dict(c, u, sid)  # 404 for unknown pages
+        sid = sid_of(c, uid)  # 404 for unknown pages
         if c.execute("DELETE FROM reactions WHERE student_id=? AND user_id=? AND emoji=?", (sid, u["id"], emoji)).rowcount == 0:
             c.execute("INSERT INTO reactions VALUES(?,?,?,?)", (sid, u["id"], emoji, now()))
         return {"reactions": reaction_list(c, u, sid), "choices": REACTIONS}
@@ -372,14 +405,14 @@ def request_state(c, u, sid):
     return r["status"] if r and r["status"] in ("open", "rejected") else None
 
 
-@app.post("/api/pages/{sid}/request-access")
-async def request_access(sid: int, req: Request):
+@app.post("/api/pages/{uid}/request-access")
+async def request_access(uid: str, req: Request):
     u = user(req)
     note = str((await req.json()).get("note", "")).strip()
     if len(note) > 300:
         raise HTTPException(400, "Højst 300 tegn.")
     with db() as c:
-        page_dict(c, u, sid)  # 404 for unknown pages
+        sid = sid_of(c, uid)  # 404 for unknown pages
         if u["id"] == sid:
             raise HTTPException(400, "Du kan ikke skrive på din egen side.")
         if can_edit(c, u, sid, ignore_lock=True):
@@ -394,8 +427,8 @@ async def request_access(sid: int, req: Request):
     return {"ok": True, "request": "open"}
 
 
-@app.post("/api/pages/{sid}/report")
-async def report_page(sid: int, req: Request):
+@app.post("/api/pages/{uid}/report")
+async def report_page(uid: str, req: Request):
     u = user(req)
     reason = str((await req.json()).get("reason", "")).strip()
     if len(reason) < 5:
@@ -403,7 +436,7 @@ async def report_page(sid: int, req: Request):
     if len(reason) > 500:
         raise HTTPException(400, "Højst 500 tegn.")
     with db() as c:
-        page_dict(c, u, sid)
+        sid = sid_of(c, uid)
         if c.execute("SELECT 1 FROM reports WHERE student_id=? AND reporter_id=? AND resolved=0", (sid, u["id"])).fetchone():
             raise HTTPException(400, "Du har allerede meldt denne side. Udvalget kigger på det.")
         c.execute("INSERT INTO reports(student_id,reporter_id,reason,created) VALUES(?,?,?,?)", (sid, u["id"], reason, now()))
@@ -448,13 +481,13 @@ def drop_files(c, where, args):
         (PHOTOS / p["file"]).unlink(missing_ok=True)
 
 
-@app.put("/api/pages/{sid}")
-async def save_page(sid: int, req: Request):
+@app.put("/api/pages/{uid}")
+async def save_page(uid: str, req: Request):
     # Login and write permission are checked BEFORE the multipart body is read, so nobody without a login
     # (or without the right to write here) can make the server receive and spool a large upload.
     u = user(req)
     with db() as c:
-        page_dict(c, u, sid)  # 404 for unknown pages
+        sid = sid_of(c, uid)  # 404 for unknown pages
         if not can_edit(c, u, sid):
             if can_edit(c, u, sid, ignore_lock=True):
                 raise HTTPException(423, "Siderne er låst, fordi blåbogen skal trykkes. Skriv til udvalget, hvis noget skal rettes.")
@@ -485,7 +518,7 @@ async def _save_page(sid, u, text, version, keep, consent_photos, consent_privac
         raise HTTPException(400, "Sæt kryds ved databeskyttelse.")
     files = [f for f in files if f.filename]
     try:
-        keep_ids = [int(x) for x in json.loads(keep)]
+        keep_uids = [str(x) for x in json.loads(keep)]  # photos to keep, by their public id, in the new order
     except Exception:
         raise HTTPException(400, "Ugyldige data.")
     with db() as c:
@@ -493,8 +526,10 @@ async def _save_page(sid, u, text, version, keep, consent_photos, consent_privac
             if can_edit(c, u, sid, ignore_lock=True):
                 raise HTTPException(423, "Siderne er låst, fordi blåbogen skal trykkes. Skriv til udvalget, hvis noget skal rettes.")
             raise HTTPException(403, "Du har ikke ret til at skrive på denne side.")
-        current = [r["id"] for r in c.execute("SELECT id FROM page_photos WHERE student_id=? ORDER BY pos", (sid,))]
-    keep_ids = [i for i in keep_ids if i in current]
+        rows = c.execute("SELECT id,uid FROM page_photos WHERE student_id=? ORDER BY pos", (sid,)).fetchall()
+    current = [r["id"] for r in rows]
+    by_uid = {r["uid"]: r["id"] for r in rows}
+    keep_ids = list(dict.fromkeys(by_uid[x] for x in keep_uids if x in by_uid))
     if not u["admin"]:
         if set(keep_ids) != set(current):
             raise HTTPException(403, "Billeder kan kun slettes af udvalget. Skriv til udvalget, hvis et billede skal fjernes.")
@@ -526,8 +561,8 @@ async def _save_page(sid, u, text, version, keep, consent_photos, consent_privac
         for i, pid in enumerate(keep_ids):
             c.execute("UPDATE page_photos SET pos=? WHERE id=?", (i, pid))
         for i, n in enumerate(names):
-            c.execute("INSERT INTO page_photos(student_id,file,pos,created,uploaded_by) VALUES(?,?,?,?,?)",
-                      (sid, n, len(keep_ids) + i, now(), u["id"]))
+            c.execute("INSERT INTO page_photos(student_id,file,pos,created,uploaded_by,uid) VALUES(?,?,?,?,?,?)",
+                      (sid, n, len(keep_ids) + i, now(), u["id"], new_uid()))
         keep_history(c, sid)
         c.execute("""INSERT INTO pages(student_id,text,version,consent_photos,updated,updated_by) VALUES(?,?,1,?,?,?)
             ON CONFLICT(student_id) DO UPDATE SET text=excluded.text, version=pages.version+1,
@@ -551,19 +586,20 @@ def keep_history(c, sid):
         (SELECT id FROM page_history WHERE student_id=? ORDER BY id DESC LIMIT ?)""", (sid, sid, HISTORY_KEEP))
 
 
-@app.get("/api/admin/pages/{sid}/history")
-def page_history(sid: int, req: Request):
+@app.get("/api/admin/pages/{uid}/history")
+def page_history(uid: str, req: Request):
     user(req, admin=True)
     with db() as c:
+        sid = sid_of(c, uid)
         return [dict(r) for r in c.execute("""SELECT h.id,h.version,h.text,h.updated,COALESCE(b.name,'') updated_by
             FROM page_history h LEFT JOIN students b ON b.id=h.updated_by WHERE h.student_id=? ORDER BY h.id DESC""", (sid,))]
 
 
-@app.post("/api/admin/pages/{sid}/history/{hid}/restore")
-def restore_history(sid: int, hid: int, req: Request):
+@app.post("/api/admin/pages/{uid}/history/{hid}/restore")
+def restore_history(uid: str, hid: int, req: Request):
     u = user(req, admin=True)
     with db() as c:
-        page_dict(c, u, sid)  # 404 for unknown pages
+        sid = sid_of(c, uid)  # 404 for unknown pages
         if not can_edit(c, u, sid):
             raise HTTPException(403, "Du har ikke ret til at skrive på denne side.")
         h_ = c.execute("SELECT text FROM page_history WHERE id=? AND student_id=?", (hid, sid)).fetchone()
@@ -576,11 +612,11 @@ def restore_history(sid: int, hid: int, req: Request):
         return page_dict(c, u, sid)
 
 
-@app.get("/api/photos/{pid}")
-def photo(pid: int, req: Request):
+@app.get("/api/photos/{uid}")
+def photo(uid: str, req: Request):
     user(req)  # every logged-in participant may see every page
     with db() as c:
-        p = c.execute("SELECT file FROM page_photos WHERE id=?", (pid,)).fetchone()
+        p = c.execute("SELECT file FROM page_photos WHERE uid=?", (uid,)).fetchone()
     if not p:
         raise HTTPException(404, "Ikke fundet.")
     return FileResponse(PHOTOS / p["file"], media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
@@ -591,15 +627,15 @@ def photo(pid: int, req: Request):
 def overview(req: Request):
     user(req, admin=True)
     with db() as c:
-        rows = c.execute("""SELECT s.id,s.name,s.cls,LENGTH(COALESCE(p.text,'')) chars,
+        rows = c.execute("""SELECT s.uid id,s.name,s.cls,LENGTH(COALESCE(p.text,'')) chars,
             (SELECT COUNT(*) FROM page_photos f WHERE f.student_id=s.id) photos,
             (SELECT COUNT(*) FROM editors e WHERE e.student_id=s.id) editors, p.updated
             FROM students s LEFT JOIN pages p ON p.student_id=s.id WHERE s.cls!='admin' ORDER BY s.cls,s.name""").fetchall()
-        reports = [dict(r) for r in c.execute("""SELECT r.id,r.reason,r.created,s.id student_id,s.name student,s.cls,
+        reports = [dict(r) for r in c.execute("""SELECT r.id,r.reason,r.created,s.uid student_id,s.name student,s.cls,
             COALESCE(x.name,'(slettet)') reporter FROM reports r JOIN students s ON s.id=r.student_id
             LEFT JOIN students x ON x.id=r.reporter_id WHERE r.resolved=0 ORDER BY r.created DESC""")]
-        requests = [dict(r) for r in c.execute("""SELECT a.id,a.note,a.created,a.student_id,s.name student,s.cls,
-            a.requester_id,x.name requester,x.cls requester_cls FROM access_requests a JOIN students s ON s.id=a.student_id
+        requests = [dict(r) for r in c.execute("""SELECT a.id,a.note,a.created,s.uid student_id,s.name student,s.cls,
+            x.uid requester_id,x.name requester,x.cls requester_cls FROM access_requests a JOIN students s ON s.id=a.student_id
             JOIN students x ON x.id=a.requester_id WHERE a.status='open' ORDER BY a.created""")]
         lock = lock_state(c)
     rows = [dict(r) for r in rows]
@@ -652,54 +688,54 @@ async def set_lock(req: Request):
 def admin_students(req: Request):
     user(req, admin=True)
     with db() as c:
-        rows = [dict(r) for r in c.execute("""SELECT s.id,s.name,s.cls,s.admin,
+        rows = [dict(r) for r in c.execute("""SELECT s.id,s.uid,s.name,s.cls,s.admin,
             LENGTH(COALESCE(p.text,'')) chars,
             (SELECT COUNT(*) FROM page_photos f WHERE f.student_id=s.id) photos,
             (SELECT COUNT(*) FROM editors e WHERE e.student_id=s.id) editors
             FROM students s LEFT JOIN pages p ON p.student_id=s.id ORDER BY s.cls,s.name""")]
         perms = {}
-        for r in c.execute("SELECT editor_id, student_id FROM editors"):
+        for r in c.execute("SELECT e.editor_id, s.uid FROM editors e JOIN students s ON s.id=e.student_id"):
             perms.setdefault(r[0], []).append(r[1])
     for r in rows:
         r["can_edit"] = perms.get(r["id"], [])
+        r["id"] = r.pop("uid")  # only the public id leaves the server
     return rows
 
 
-@app.put("/api/admin/students/{sid}/permissions")
-async def set_permissions(sid: int, req: Request):
+@app.put("/api/admin/students/{uid}/permissions")
+async def set_permissions(uid: str, req: Request):
     u = user(req, admin=True)
     body = await req.json()
     try:
-        ids = {int(x) for x in body.get("can_edit", [])}
+        uids = {str(x) for x in body.get("can_edit", [])}
     except Exception:
         raise HTTPException(400, "Ugyldige data.")
-    ids.discard(sid)  # nobody edits their own page
+    uids.discard(uid)  # nobody edits their own page
     with db() as c:
-        if not c.execute("SELECT 1 FROM students WHERE id=? AND cls!='admin'", (sid,)).fetchone():
-            raise HTTPException(404, "Ikke fundet.")
-        valid = {r[0] for r in c.execute("SELECT id FROM students WHERE cls!='admin'")}
+        sid = sid_of(c, uid)
+        valid = {r["uid"]: r["id"] for r in c.execute("SELECT id,uid FROM students WHERE cls!='admin'")}
         c.execute("DELETE FROM editors WHERE editor_id=?", (sid,))
-        for t in sorted(ids & valid):
+        for t in sorted(valid[x] for x in uids if x in valid):
             c.execute("INSERT INTO editors(editor_id,student_id,created) VALUES(?,?,?)", (sid, t, now()))
         # rights given by hand also answer open requests for those pages
         c.execute("""UPDATE access_requests SET status='approved', decided=?, decided_by=? WHERE requester_id=? AND status='open'
             AND student_id IN (SELECT student_id FROM editors WHERE editor_id=?)""", (now(), u["id"], sid, sid))
-    return {"ok": True, "can_edit": sorted(ids & valid)}
+    return {"ok": True, "can_edit": sorted(uids & valid.keys())}
 
 
-@app.put("/api/admin/students/{sid}/admin")
-async def set_admin(sid: int, req: Request):
+@app.put("/api/admin/students/{uid}/admin")
+async def set_admin(uid: str, req: Request):
     u = user(req, admin=True)
     make = bool((await req.json()).get("admin"))
     with db() as c:
-        r = c.execute("SELECT cls FROM students WHERE id=?", (sid,)).fetchone()
+        r = c.execute("SELECT id,cls FROM students WHERE uid=?", (uid,)).fetchone()
         if not r:
             raise HTTPException(404, "Ikke fundet.")
         if r["cls"] == "admin":
             raise HTTPException(400, "Hovedadministratoren kan ikke ændres.")
-        if not make and sid == u["id"]:
+        if not make and r["id"] == u["id"]:
             raise HTTPException(400, "Du kan ikke fjerne dine egne admin-rettigheder.")
-        c.execute("UPDATE students SET admin=? WHERE id=?", (1 if make else 0, sid))
+        c.execute("UPDATE students SET admin=? WHERE id=?", (1 if make else 0, r["id"]))
     return {"ok": True, "admin": make}
 
 
@@ -720,21 +756,22 @@ async def add_students(req: Request):
                 errors.append(line.strip())
                 continue
             code = new_code()
-            cur = c.execute("INSERT INTO students(name,cls,code_hash,created) VALUES(?,?,?,?)", (name, cls, h(code), now()))
-            out.append({"id": cur.lastrowid, "name": name, "cls": cls, "code": code})
+            uid = new_uid()
+            c.execute("INSERT INTO students(name,cls,code_hash,created,uid) VALUES(?,?,?,?,?)", (name, cls, h(code), now(), uid))
+            out.append({"id": uid, "name": name, "cls": cls, "code": code})
     return {"created": out, "errors": errors}
 
 
-@app.post("/api/admin/students/{sid}/reset")
-def reset_code(sid: int, req: Request):
+@app.post("/api/admin/students/{uid}/reset")
+def reset_code(uid: str, req: Request):
     user(req, admin=True)
     code = new_code()
     with db() as c:
-        r = c.execute("SELECT name,cls FROM students WHERE id=?", (sid,)).fetchone()
+        r = c.execute("SELECT id,name,cls FROM students WHERE uid=?", (uid,)).fetchone()
         if not r or r["cls"] == "admin":
             raise HTTPException(404, "Ikke fundet.")
-        c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), sid))
-        c.execute("DELETE FROM sessions WHERE student_id=?", (sid,))
+        c.execute("UPDATE students SET code_hash=? WHERE id=?", (h(code), r["id"]))
+        c.execute("DELETE FROM sessions WHERE student_id=?", (r["id"],))
     return {"name": r["name"], "cls": r["cls"], "code": code}
 
 
@@ -754,15 +791,16 @@ def new_admin_code(req: Request):
     return {"name": u["name"], "cls": u["cls"], "code": code}
 
 
-@app.delete("/api/admin/students/{sid}")
-def delete_student(sid: int, req: Request):
+@app.delete("/api/admin/students/{uid}")
+def delete_student(uid: str, req: Request):
     u = user(req, admin=True)
-    if sid == u["id"]:
-        raise HTTPException(400, "Du kan ikke slette dig selv.")
     with db() as c:
-        r = c.execute("SELECT cls FROM students WHERE id=?", (sid,)).fetchone()
+        r = c.execute("SELECT id,cls FROM students WHERE uid=?", (uid,)).fetchone()
         if not r or r["cls"] == "admin":
             raise HTTPException(404, "Ikke fundet.")
+        sid = r["id"]
+        if sid == u["id"]:
+            raise HTTPException(400, "Du kan ikke slette dig selv.")
         drop_files(c, "student_id=?", (sid,))
         c.execute("DELETE FROM students WHERE id=?", (sid,))
         c.execute("DELETE FROM settings WHERE key=?", (f"inbox_seen_{sid}",))
@@ -777,11 +815,11 @@ def export(req: Request):
         sheet = io.StringIO()
         w = csv.writer(sheet, delimiter=";")
         w.writerow(["navn", "klasse", "tekst", "billeder", "skrevet_af", "sidst_rettet"])
-        rows = c.execute("""SELECT s.id,s.name,s.cls,p.text,p.updated FROM students s JOIN pages p ON p.student_id=s.id
+        rows = c.execute("""SELECT s.id,s.uid,s.name,s.cls,p.text,p.updated FROM students s JOIN pages p ON p.student_id=s.id
             WHERE s.cls!='admin' ORDER BY s.cls,s.name""").fetchall()
         for r in rows:
-            safe = re.sub(r"[^\w -]", "", r["name"]).strip() or f"elev-{r['id']}"
-            folder = f"{r['cls']}/{safe}-{r['id']}"
+            safe = re.sub(r"[^\w -]", "", r["name"]).strip() or "elev"
+            folder = f"{r['cls']}/{safe}-{r['uid'][:8]}"
             files = []
             for i, p in enumerate(c.execute("SELECT file FROM page_photos WHERE student_id=? ORDER BY pos", (r["id"],)), 1):
                 arc = f"{folder}/billede-{i}.jpg"
@@ -828,7 +866,7 @@ class BodyLimit:
     instead their bytes are counted while streaming and reading stops with 413 as soon as the limit is
     passed. Either way the app never reads more than the limit."""
     MSG = "Det er for meget data på én gang. Gem med færre eller mindre billeder ad gangen."
-    PAGE = re.compile(r"^/api/pages/\d+$")
+    PAGE = re.compile(r"^/api/pages/[^/]+$")
 
     def __init__(self, app):
         self.app = app
