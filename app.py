@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"

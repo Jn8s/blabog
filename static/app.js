@@ -16,7 +16,7 @@ const app=document.getElementById("app"),tabs=document.getElementById("tabs");
 let me=null,students=[],cls="alle",q="";
 async function api(path,opt={}){const r=await fetch(path,{credentials:"same-origin",...opt});if(r.status===401&&path!=="/api/login"){me=null;showLogin();throw new Error("login")}let d=null;try{d=await r.json()}catch(e){}if(!r.ok)throw new Error(d?.detail||"Noget gik galt. Prøv igen.");return d}
 const byId=id=>students.find(s=>s.id===id);
-async function load(){const [st,m]=await Promise.all([api("/api/students"),api("/api/me")]);students=st;me=m;students.sort((a,b)=>a.name.localeCompare(b.name,"da"))}
+async function load(){const [st,m]=await Promise.all([api("/api/students"),api("/api/me")]);students=st;me=m;if(m.version)document.querySelectorAll(".ver").forEach(v=>v.textContent="Version "+m.version);students.sort((a,b)=>a.name.localeCompare(b.name,"da"))}
 const canEdit=id=>me.admin||me.can_edit.includes(id);
 
 const PH=t=>`<mark class="ph">${t}</mark>`;
