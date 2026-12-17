@@ -398,6 +398,7 @@ def test_launch_gate_and_preview_link():
         "assert c.get('/app.js').text.count('under opbygning')==1\n"
         "assert c.post('/api/login',json={'code':'X'}).status_code==503\n"
         "assert c.get('/fonts/x.woff2').status_code==404 and c.get('/robots.txt').status_code==200\n"
+        "assert c.get('/favicon.ico').status_code==200 and c.get('/icons/favicon.svg').status_code==200 and '/icons/favicon.svg' in c.get('/').text\n"
         "assert c.get('/vorschau/wrong-key-wrong-key-wrong').status_code==404\n"
         "r=c.get('/vorschau/preview-key-0123456789abcdef', follow_redirects=False); assert r.status_code==303\n"
         "assert 'HttpOnly' in r.headers['set-cookie']\n"

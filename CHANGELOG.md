@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.9.1 (tab icon)
+- Favicon and app icon: the blue Blåbog book with the gold spine (`static/icons/`, `static/favicon.ico`, SVG for sharp tabs, `apple-touch-icon` for phone home screens) and `theme-color`. Shown on the under-construction page too.
+
 ## 1.9 (under construction page)
 - New optional launch gate: with `LAUNCH_AT` in `.env` (e.g. `2027-01-01T00:00:00+01:00`) everyone sees "Siden er under opbygning" (`soon.html`, Danish, with Impressum and a short Datenschutz note) and the API answers 503 until that moment. The gate turns itself off at that time.
 - `/vorschau/<PREVIEW_KEY>` sets an HttpOnly preview cookie (30 days) so the operator can use and test the real site before the launch. Wrong keys get 404. `deploy/make-env.sh` fills in a random `PREVIEW_KEY`.
