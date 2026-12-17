@@ -1,5 +1,7 @@
 # HTTPS in front of the Blåbog app. Caddy gets and renews a Let's Encrypt certificate by itself
 # as soon as the domain in .env (DOMAIN=...) points to this server. No access log is written.
+# Domains with letters like å/æ/ø/ä must be written in punycode in .env,
+# e.g. blåbog.de -> DOMAIN=xn--blbog-nra.de (browsers send that form anyway).
 {$DOMAIN} {
 	encode zstd gzip
 	header {
@@ -29,4 +31,10 @@
 	}
 
 	reverse_proxy blabog:8000
+}
+
+# www.<domain> just forwards to the main address. Needs its own DNS record (A/AAAA)
+# pointing to this server; without one Caddy only logs a certificate error for www.
+www.{$DOMAIN} {
+	redir https://{$DOMAIN}{uri} permanent
 }
