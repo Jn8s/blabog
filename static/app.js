@@ -15,16 +15,16 @@ const first=n=>n.split(" ")[0];
 const app=document.getElementById("app"),tabs=document.getElementById("tabs");
 let me=null,students=[],cls="alle",q="";
 async function api(path,opt={}){const r=await fetch(path,{credentials:"same-origin",...opt});if(r.status===401&&path!=="/api/login"){me=null;showLogin();throw new Error("login")}let d=null;try{d=await r.json()}catch(e){}if(!r.ok)throw new Error(d?.detail||"Noget gik galt. Prøv igen.");return d}
-// the standard design ("bog") and the book covers (also "Original med bøger"), set by theme.js
-const bogD=()=>document.documentElement.dataset.design==="bog",books=()=>document.documentElement.hasAttribute("data-books");
+// the standard design ("bog") or the original one, set by theme.js
+const bogD=()=>document.documentElement.dataset.design==="bog";
 let redraw=null;  // draws the current list or page again after a design change; null while something is being written
 document.addEventListener("designchange",()=>{if(redraw)redraw()});
 const view=v=>{document.body.dataset.view=v};
 const shade=s=>{let h=0;for(const ch of s.name)h=(h*31+ch.charCodeAt(0))%997;return h%5};
 const isEmpty=s=>!s.chars&&!s.photos;
-// one person in a list. As a book: thicker the more is written, white while empty, red bookmark = you may write
-function card(s,note){const [f,...l]=s.name.split(" "),t=isEmpty(s)?0:3+Math.min(9,Math.round((s.chars+s.photos*100)/120)),b=books(),can=canEdit(s.id)&&s.id!==me.id;
-  return `<a class="st${b?` bk s${shade(s)}${isEmpty(s)?" tom":""}${can?" can":""}`:""}"${b?` style="--t0:${t}px;--t:${t}px"`:""} href="#elev-${esc(s.id)}">${av(s)}<div><b>${esc(f)} <small>${esc(l.join(" "))}</small>${!b&&s.id===me.id?" (dig)":""}</b><span>${note}</span></div></a>`}
+// one person in a list. A book: thicker the more is written, white while empty, red bookmark = you may write
+function card(s,note){const [f,...l]=s.name.split(" "),t=isEmpty(s)?0:3+Math.min(9,Math.round((s.chars+s.photos*100)/120)),can=canEdit(s.id)&&s.id!==me.id;
+  return `<a class="st bk s${shade(s)}${isEmpty(s)?" tom":""}${can?" can":""}" style="--t0:${t}px;--t:${t}px" href="#elev-${esc(s.id)}"><div><b>${esc(f)} <small>${esc(l.join(" "))}</small></b><span>${note}</span></div></a>`}
 const bookNote=s=>s.id===me.id?"din egen":canEdit(s.id)?(isEmpty(s)?"tom, du kan skrive":"du kan skrive"):isEmpty(s)?"tom endnu":"";
 const byId=id=>students.find(s=>s.id===id);
 async function load(){const [st,m]=await Promise.all([api("/api/students"),api("/api/me")]);students=st;me=m;if(m.version)document.querySelectorAll(".ver").forEach(v=>v.textContent="Version "+m.version);students.sort((a,b)=>a.name.localeCompare(b.name,"da"))}
@@ -128,7 +128,7 @@ function renderTabs(active){tabs.innerHTML=`<a role="tab" href="#klasse-alle" ar
 function listView(){
   redraw=listView;
   const all=cls==="alle",list=students.filter(s=>(all||s.cls===cls)&&s.name.toLowerCase().includes(q.toLowerCase())),bog=bogD();
-  const note=s=>books()?(!bog&&all?esc(gl(s.cls))+(bookNote(s)?" · ":""):"")+bookNote(s):`${all?esc(gl(s.cls))+" · ":""}${canEdit(s.id)&&s.id!==me.id?"✎ Du kan skrive her":isEmpty(s)?"Ingen tekst endnu":"Læs siden"}`;
+  const note=s=>(!bog&&all?esc(gl(s.cls))+(bookNote(s)?" · ":""):"")+bookNote(s);
   const none=`<div class="empty">${students.some(s=>all||s.cls===cls)?`Ingen matcher "${esc(q)}".`:"Ingen i denne gruppe endnu."}</div>`;
   const grid=l=>`<div class="grid">${l.map(s=>card(s,note(s))).join("")}</div>`;
   const title=bog&&all?"Hele årgangen":all?"Alle sider":cls===T?"Lærere":"Klasse "+esc(cls);

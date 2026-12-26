@@ -1,16 +1,16 @@
 // Design and light/dark choice. Loaded in <head> before the page is drawn, so the wrong look never flashes.
 // Nothing is stored until someone presses a button; the choice then stays in this browser (localStorage).
 {
-const root=document.documentElement,DESIGNS=["bog","original","original-bog"],COLORS={bog:["#213f8f","#1b1c1f"],original:["#1d3f9e","#1d3f9e"]};
+const root=document.documentElement,COLORS={bog:["#213f8f","#1b1c1f"],original:["#1d3f9e","#1d3f9e"]};
 const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}},put=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 const sys=matchMedia("(prefers-color-scheme: dark)");
-let design=DESIGNS.includes(get("blabog_design"))?get("blabog_design"):"bog",theme=["light","dark"].includes(get("blabog_theme"))?get("blabog_theme"):null;
+// 1.11 also saved "original-bog"; both old names now mean the original with books
+let design=(get("blabog_design")||"").startsWith("original")?"original":"bog",theme=["light","dark"].includes(get("blabog_theme"))?get("blabog_theme"):null;
 const dark=()=>theme?theme==="dark":sys.matches;
 function draw(){
-  const base=design==="bog"?"bog":"original";
-  root.dataset.design=base;root.toggleAttribute("data-books",design!=="original");
+  root.dataset.design=design;
   if(theme)root.dataset.theme=theme;else delete root.dataset.theme;
-  document.querySelector("meta[name=theme-color]")?.setAttribute("content",COLORS[base][dark()?1:0]);
+  document.querySelector("meta[name=theme-color]")?.setAttribute("content",COLORS[design][dark()?1:0]);
   const b=document.getElementById("themeB");if(!b)return;
   b.querySelector("span").textContent=dark()?"Lys":"Mørk";b.setAttribute("aria-label",dark()?"Skift til lys visning":"Skift til mørk visning");
   document.querySelectorAll("[data-pick]").forEach(p=>p.setAttribute("aria-pressed",p.dataset.pick===design));

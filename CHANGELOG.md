@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.11.1 (two designs)
+- The design button has two choices: "Bøger" (standard) and "Original med bøger". The original without book covers is gone; a browser that had saved it gets the original with book covers.
+
 ## 1.11 (new design, dark mode button, design button)
 - New standard design "Bøger": every person is a small blue book, thicker the more is written, white while the page is empty. A red bookmark marks the pages you may write on. The rules from the footer have their own page (`#regler`).
 - Button "Design" with three choices: "Bøger" (standard), "Original" (the design up to 1.10) and "Original med bøger" (the original with a book cover per person).
