@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.11.3 (waiting page without class names)
+- The "under construction" page no longer names the classes.
+
 ## 1.11.2 (waiting page in the new look, more natural texts)
 - The "under construction" page (`soon.html`) looks like the front of the book, the same as the login page. It has no design or dark mode buttons and follows the setting of the device.
 - Its heading "Sådan kommer du med" is now "Sådan er du med".
