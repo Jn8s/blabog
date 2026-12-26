@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.11 (new design, dark mode button, design button)
+- New standard design "Bøger": every person is a small blue book, thicker the more is written, white while the page is empty. A red bookmark marks the pages you may write on. The rules from the footer have their own page (`#regler`).
+- Button "Design" with three choices: "Bøger" (standard), "Original" (the design up to 1.10) and "Original med bøger" (the original with a book cover per person).
+- Button "Mørk"/"Lys" for all designs. Until someone presses it, the site follows the setting of the device.
+- Both choices are kept only in the visitor's own browser (local storage). The privacy policy says so in section 6, in both languages.
+- Original design: the initials in the coloured circles are white and readable again.
+- New files `static/bog.css` (standard design and book covers) and `static/theme.js` (the two buttons), and two more self-hosted fonts, Besley and Source Sans 3 (OFL).
+
 ## 1.10 (four parts per page)
 - Every page now has four parts: "Lidt om", "Pinlig situation / Største bommert" (400 characters), "Om ti år" (1 to 2 sentences, 200 characters) and "Citater" (up to 20 quotes, each with an optional where/when). Empty parts are not shown.
 - The existing text of a page becomes "Lidt om"; nothing is lost. The database gets three new columns at the first start.

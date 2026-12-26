@@ -15,12 +15,23 @@ const first=n=>n.split(" ")[0];
 const app=document.getElementById("app"),tabs=document.getElementById("tabs");
 let me=null,students=[],cls="alle",q="";
 async function api(path,opt={}){const r=await fetch(path,{credentials:"same-origin",...opt});if(r.status===401&&path!=="/api/login"){me=null;showLogin();throw new Error("login")}let d=null;try{d=await r.json()}catch(e){}if(!r.ok)throw new Error(d?.detail||"Noget gik galt. Prøv igen.");return d}
+// the standard design ("bog") and the book covers (also "Original med bøger"), set by theme.js
+const bogD=()=>document.documentElement.dataset.design==="bog",books=()=>document.documentElement.hasAttribute("data-books");
+let redraw=null;  // draws the current list or page again after a design change; null while something is being written
+document.addEventListener("designchange",()=>{if(redraw)redraw()});
+const view=v=>{document.body.dataset.view=v};
+const shade=s=>{let h=0;for(const ch of s.name)h=(h*31+ch.charCodeAt(0))%997;return h%5};
+const isEmpty=s=>!s.chars&&!s.photos;
+// one person in a list. As a book: thicker the more is written, white while empty, red bookmark = you may write
+function card(s,note){const [f,...l]=s.name.split(" "),t=isEmpty(s)?0:3+Math.min(9,Math.round((s.chars+s.photos*100)/120)),b=books(),can=canEdit(s.id)&&s.id!==me.id;
+  return `<a class="st${b?` bk s${shade(s)}${isEmpty(s)?" tom":""}${can?" can":""}`:""}"${b?` style="--t0:${t}px;--t:${t}px"`:""} href="#elev-${esc(s.id)}">${av(s)}<div><b>${esc(f)} <small>${esc(l.join(" "))}</small>${!b&&s.id===me.id?" (dig)":""}</b><span>${note}</span></div></a>`}
+const bookNote=s=>s.id===me.id?"din egen":canEdit(s.id)?(isEmpty(s)?"tom, du kan skrive":"du kan skrive"):isEmpty(s)?"tom endnu":"";
 const byId=id=>students.find(s=>s.id===id);
 async function load(){const [st,m]=await Promise.all([api("/api/students"),api("/api/me")]);students=st;me=m;if(m.version)document.querySelectorAll(".ver").forEach(v=>v.textContent="Version "+m.version);students.sort((a,b)=>a.name.localeCompare(b.name,"da"))}
 const canEdit=id=>me.admin||me.can_edit.includes(id);
 
 const PH=t=>`<mark class="ph">${t}</mark>`;
-const STAND="17. Dezember 2026";
+const STAND="26. Dezember 2026";
 const LEGAL={
 impressum:`<h2>Impressum und Kontakt</h2><p class="lead">Angaben gemäß § 5 DDG und § 18 Abs. 1 MStV</p>
 <h3>Betreiber</h3><p>${SITE.OPERATOR_NAME}<br>${SITE.OPERATOR_STREET}<br>${SITE.OPERATOR_CITY}</p>
@@ -46,7 +57,7 @@ databeskyttelse:`<h2>Databeskyttelseserklæring</h2><p class="lead">Dansk overs�
 <li><b>Tekniske data:</b> én session-cookie (se punkt 6). For at beskytte mod gætteri af koder og mod overbelastning husker serveren IP-adressen kun i hukommelsen: ved forkerte login-forsøg i højst 10 minutter, til at tælle forespørgsler pr. minut i højst 2 minutter. Besøg bliver ikke logget.</li></ul>
 <h3>4. Retsgrundlag</h3><p>Behandlingen sker på grundlag af dit samtykke efter art. 6, stk. 1, litra a, DSGVO: Når du beder om en kode, giver du samtykke til, at navn og klasse gemmes til blåbogen og vises for deltagerne, og når du gemmer et indlæg, giver du samtykke til behandlingen af din tekst og dine billeder. For billeder bekræfter du, at alle, der kan genkendes, har sagt ja til at komme med i blåbogen (art. 6, stk. 1, litra a, DSGVO, § 22 KUG). Den kortvarige beskyttelse mod misbrug af login sker på grundlag af vores legitime interesse i sikker drift (art. 6, stk. 1, litra f, DSGVO). Alle deltagere er mindst 16 år (art. 8 DSGVO).</p>
 <h3>5. Hvem der ser data</h3><p><b>Alle, der er logget ind, kan læse alle sider med tekster og billeder</b>, også den person, siden handler om. Hvem der har skrevet på en side, kan kun de skrivende på den side og udvalget se. Tidligere udgaver af en sides tekst kan kun udvalget se. Personer, der ikke er logget ind, ser intet. Til trykningen giver vi tekster og billeder videre til trykkeriet ${PH("Name der Druckerei, Ort")}. Den trykte blåbog får årgangens elever.</p>
-<h3>6. Cookies og eksternt indhold</h3><p>Vi bruger kun én teknisk nødvendig cookie („blabog_session“), så du forbliver logget ind. Den bliver ugyldig efter 30 dage, eller når du logger ud. Det kræver ikke samtykke (§ 25, stk. 2, nr. 2, TDDDG). Der er ingen analyse- eller sporingsværktøjer, ingen reklamer og intet indhold fra andre udbydere. Også skrifttyperne ligger på vores server.</p>
+<h3>6. Cookies og eksternt indhold</h3><p>Vi bruger kun én teknisk nødvendig cookie („blabog_session“), så du forbliver logget ind. Den bliver ugyldig efter 30 dage, eller når du logger ud. Det kræver ikke samtykke (§ 25, stk. 2, nr. 2, TDDDG). Der er ingen analyse- eller sporingsværktøjer, ingen reklamer og intet indhold fra andre udbydere. Også skrifttyperne ligger på vores server. Hvis du vælger et design eller lys/mørk visning, gemmes dit valg kun i din egen browser (local storage), så det ser ens ud næste gang. Det sendes ikke til os og er nødvendigt for den funktion, du selv har valgt (§ 25, stk. 2, nr. 2, TDDDG).</p>
 <h3>7. Opbevaring og sikkerhed</h3><p>Siden kører på en lejet server hos Hetzner Online GmbH, Industriestr. 25, 91710 Gunzenhausen, i et datacenter i Tyskland. Hetzner behandler kun data på vores vegne; der er indgået en databehandleraftale (art. 28 DSGVO). Data overføres ikke til lande uden for EU. Forbindelsen er krypteret med HTTPS. En gang om ugen overføres en sikkerhedskopi til en privat computer hos den dataansvarlige i Tyskland; der gemmes højst de seneste fire kopier, og de gemmes krypteret. Kun deltagere med personlig kode har adgang, og billederne kan ikke hentes offentligt.</p>
 <h3>8. Hvor længe vi gemmer</h3><p>Vi sletter alle logins, tekster og billeder fuldstændigt senest 4 uger efter, at den trykte blåbog er udleveret, også sikkerhedskopierne. Ændres eller slettes en tekst på en side, gemmes de sidste 20 tidligere udgaver, så udvalget kan hente en slettet eller ødelagt tekst tilbage. Kun udvalget kan se dem, og de slettes sammen med siden og alle andre data. Billeder fjernes af udvalget, hvis du beder om det; de slettes så straks fra serveren og forsvinder senest efter fire uger også fra sikkerhedskopierne.</p>
 <h3>9. Dine rettigheder</h3><p>Du har ret til indsigt (art. 15 DSGVO), berigtigelse (art. 16), sletning (art. 17), begrænsning af behandlingen (art. 18), dataportabilitet (art. 20) og indsigelse (art. 21). Du kan til enhver tid trække dit samtykke tilbage med virkning for fremtiden (art. 7, stk. 3, DSGVO), nemmest ved at slette dine tekster på de sider, du skriver på, eller ved at skrive til os. Efter trykfristen kan en tilbagetrækning ikke ændre allerede trykte eksemplarer; dine data på serveren sletter vi alligevel. Er du på et billede og vil ikke være det, så sig til, så fjerner vi det. Du har også ret til at klage til en datatilsynsmyndighed (art. 77 DSGVO); den ansvarlige myndighed er Unabhängiges Landeszentrum für Datenschutz Schleswig-Holstein (ULD), Holstenstraße 98, 24103 Kiel, mail@datenschutzzentrum.de.</p>
@@ -69,24 +80,28 @@ datenskydd:`<h2>Datenschutzerklärung</h2><p class="lead">Wir sammeln auf dieser
 <li><b>Technische Daten:</b> Ein Sitzungs-Cookie (siehe Punkt 6). Zum Schutz vor dem Erraten von Codes und vor Überlastung merkt sich der Server die IP-Adresse nur im Arbeitsspeicher: bei falschen Anmeldeversuchen höchstens 10 Minuten, zum Zählen der Anfragen pro Minute höchstens 2 Minuten. Zugriffe werden nicht protokolliert.</li></ul>
 <h3>4. Rechtsgrundlage</h3><p>Die Verarbeitung beruht auf deiner Einwilligung nach Art. 6 Abs. 1 lit. a DSGVO: Mit der Anforderung des Zugangscodes willigst du ein, dass Name und Klasse für die Blåbog gespeichert und angemeldeten Teilnehmenden angezeigt werden, und beim Absenden eines Beitrags willigst du in die Verarbeitung deines Textes und deiner Fotos ein. Für Fotos bestätigst du, dass alle erkennbaren Personen der Veröffentlichung in der Blåbog zugestimmt haben (Art. 6 Abs. 1 lit. a DSGVO, § 22 KUG). Der kurzfristige Schutz vor Missbrauch der Anmeldung beruht auf unserem berechtigten Interesse an einem sicheren Betrieb (Art. 6 Abs. 1 lit. f DSGVO). Alle Teilnehmenden sind mindestens 16 Jahre alt (Art. 8 DSGVO).</p>
 <h3>5. Wer die Daten sieht</h3><p><b>Alle angemeldeten Teilnehmenden können alle Seiten mit Texten und Fotos lesen</b>, auch die Person, über die die Seite ist. Wer auf einer Seite geschrieben hat, sehen nur die Schreibenden dieser Seite und das Komitee. Frühere Fassungen eines Seitentextes sieht nur das Komitee. Nicht angemeldete Personen sehen nichts. Für den Druck geben wir Texte und Fotos an die Druckerei ${PH("Name der Druckerei, Ort")} weiter. Die gedruckte Blåbog erhalten die Schülerinnen und Schüler des Jahrgangs. </p>
-<h3>6. Cookies und externe Inhalte</h3><p>Wir setzen nur ein technisch notwendiges Cookie („blabog_session“), damit du angemeldet bleibst. Es wird nach 30 Tagen oder beim Abmelden ungültig. Dafür ist keine Einwilligung nötig (§ 25 Abs. 2 Nr. 2 TDDDG). Es gibt keine Analyse- oder Tracking-Werkzeuge, keine Werbung und keine eingebundenen Inhalte anderer Anbieter. Auch die Schriftarten liegen auf unserem Server.</p>
+<h3>6. Cookies und externe Inhalte</h3><p>Wir setzen nur ein technisch notwendiges Cookie („blabog_session“), damit du angemeldet bleibst. Es wird nach 30 Tagen oder beim Abmelden ungültig. Dafür ist keine Einwilligung nötig (§ 25 Abs. 2 Nr. 2 TDDDG). Es gibt keine Analyse- oder Tracking-Werkzeuge, keine Werbung und keine eingebundenen Inhalte anderer Anbieter. Auch die Schriftarten liegen auf unserem Server. Wenn du ein Design oder die helle/dunkle Ansicht auswählst, wird deine Auswahl nur in deinem eigenen Browser gespeichert (Local Storage), damit sie beim nächsten Besuch gleich bleibt. Sie wird nicht an uns übertragen und ist für die von dir gewünschte Funktion erforderlich (§ 25 Abs. 2 Nr. 2 TDDDG).</p>
 <h3>7. Speicherort und Sicherheit</h3><p>Die Website läuft auf einem gemieteten Server der Hetzner Online GmbH, Industriestr. 25, 91710 Gunzenhausen, in einem Rechenzentrum in Deutschland. Hetzner verarbeitet die Daten nur in unserem Auftrag; dafür besteht ein Auftragsverarbeitungsvertrag (Art. 28 DSGVO). Es findet keine Übermittlung in Länder außerhalb der EU statt. Die Verbindung ist per HTTPS verschlüsselt. Einmal pro Woche wird eine Sicherungskopie auf einen privaten Rechner des Verantwortlichen in Deutschland übertragen; es werden höchstens die letzten vier Kopien aufbewahrt, und sie werden verschlüsselt gespeichert. Zugang haben nur angemeldete Nutzerinnen und Nutzer mit persönlichem Code, Fotos sind nicht öffentlich abrufbar.</p>
 <h3>8. Speicherdauer</h3><p>Wir löschen alle Zugangsdaten, Texte und Fotos spätestens 4 Wochen nach Auslieferung der gedruckten Blåbog vollständig, einschließlich Sicherungskopien. Wird ein Text auf einer Seite geändert oder gelöscht, werden die letzten 20 früheren Fassungen aufbewahrt, damit das Komitee einen gelöschten oder zerstörten Text wiederherstellen kann. Nur das Komitee sieht sie; sie werden zusammen mit der Seite und allen anderen Daten gelöscht. Fotos entfernt das Komitee auf Anfrage; sie werden dann sofort vom Server gelöscht und verschwinden spätestens nach vier Wochen auch aus den Sicherungskopien.</p>
 <h3>9. Deine Rechte</h3><p>Du hast das Recht auf Auskunft (Art. 15 DSGVO), Berichtigung (Art. 16), Löschung (Art. 17), Einschränkung der Verarbeitung (Art. 18), Datenübertragbarkeit (Art. 20) und Widerspruch (Art. 21). Du kannst deine Einwilligung jederzeit mit Wirkung für die Zukunft widerrufen (Art. 7 Abs. 3 DSGVO), am einfachsten, indem du deine Texte auf den Seiten, auf denen du schreibst, löschst oder uns schreibst. Nach dem Druckschluss erfasst ein Widerruf bereits gedruckte Exemplare nicht mehr; deine Daten auf dem Server löschen wir trotzdem. Bist du auf einem Foto zu sehen und möchtest das nicht, melde dich, dann entfernen wir es. Du hast außerdem das Recht, dich bei einer Datenschutz-Aufsichtsbehörde zu beschweren (Art. 77 DSGVO), zuständig ist das Unabhängige Landeszentrum für Datenschutz Schleswig-Holstein (ULD), Holstenstraße 98, 24103 Kiel, mail@datenschutzzentrum.de.</p>
 <h3>10. Freiwilligkeit</h3><p>Die Teilnahme ist freiwillig. Wer nichts schreibt, hat dadurch keine Nachteile.</p>
 <p class="note">Stand: ${STAND}</p>`};
+// the footer texts (rules, who sees what) as a page of their own; the standard design links to it instead of showing them everywhere
+function rulesView(){app.innerHTML=`<article class="legal">${me?"":`<a class="back" href="#">← Til login</a>`}<h2>Regler og dine data</h2>${[...document.querySelectorAll("#info>div")].map(d=>{const b=d.querySelector("b").textContent;return `<h3>${esc(b)}</h3><p>${esc(d.textContent.slice(b.length))}</p>`}).join("")}</article>`;window.scrollTo(0,0)}
+const LEGALS=["impressum","datenskydd","databeskyttelse","regler"];
 function legalView(k){
+  if(k==="regler"){rulesView();return}
   app.innerHTML=`<article class="legal">${me?"":`<a class="back" href="#">← Til login</a>`}${LEGAL[k]}${k==="impressum"?`<p class="note">Kort på dansk: Her står, hvem der driver siden, og hvordan du kontakter os. Siden er et selvstændigt elevprojekt og drives ikke af ${SITE.SCHOOL_NAME}.</p>`:k==="datenskydd"?`<p class="note">På dansk: <a href="#databeskyttelse">Læs hele databeskyttelseserklæringen på dansk</a>.</p>`:""}</article>`;
   window.scrollTo(0,0);
 }
 function showLogin(){
-  if(["impressum","datenskydd","databeskyttelse"].includes(hsh())){document.getElementById("nav").hidden=true;tabs.innerHTML="";legalView(hsh());return}
-  document.getElementById("nav").hidden=true;tabs.innerHTML="";document.getElementById("hello").textContent="";
-  app.innerHTML=`<form class="form login" id="lf"><h3>Log ind</h3><p class="sub">Brug den personlige kode, du har fået af blåbogsudvalget. Har du ingen kode, så skriv til udvalget på Microsoft Teams. Dit navn kommer først på siden, når du selv har bedt om en kode. Læs <a href="#databeskyttelse">hvordan vi beskytter dine data</a>.</p><label for="lc">Din kode</label><input type="text" id="lc" placeholder="F.eks. K7QM-2XPD" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"><button class="btn full" type="submit">Log ind</button><div class="err" id="lerr" role="alert"></div></form>`;
+  redraw=null;if(LEGALS.includes(hsh())){view("out");document.getElementById("nav").hidden=true;tabs.innerHTML="";legalView(hsh());return}
+  view("login");document.getElementById("nav").hidden=true;tabs.innerHTML="";document.getElementById("hello").textContent="";
+  app.innerHTML=`<header class="front"><h2>Blåbog</h2><p>${CLASSES.slice(0,-1).join(", ")} og ${CLASSES.at(-1)}<br>2027</p></header><form class="form login" id="lf"><h3>Log ind</h3><p class="sub">Brug den personlige kode, du har fået af blåbogsudvalget. Har du ingen kode, så skriv til udvalget på Microsoft Teams. Dit navn kommer først på siden, når du selv har bedt om en kode. Læs <a href="#databeskyttelse">hvordan vi beskytter dine data</a>.</p><label for="lc">Din kode</label><input type="text" id="lc" placeholder="F.eks. K7QM-2XPD" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"><button class="btn full" type="submit">Log ind</button><div class="err" id="lerr" role="alert"></div></form>`;
   document.getElementById("lf").addEventListener("submit",async e=>{e.preventDefault();const err=document.getElementById("lerr");err.textContent="";try{await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:document.getElementById("lc").value})});await start()}catch(x){if(x.message!=="login")err.textContent=x.message}});
   document.getElementById("lc").focus();
 }
-function setBadge(n){const b=document.getElementById("navIB");if(!b)return;b.hidden=!n;b.textContent=n>99?"99+":n;document.getElementById("navI").setAttribute("aria-label",n?`Indbakke, ${n} nye`:"Indbakke")}
+function setBadge(n){const b=document.getElementById("navIB");if(!b)return;document.getElementById("menuB").textContent=n?`Menu (${n>99?"99+":n})`:"Menu";b.hidden=!n;b.textContent=n>99?"99+":n;document.getElementById("navI").setAttribute("aria-label",n?`Indbakke, ${n} nye`:"Indbakke")}
 let inboxAt=0;
 async function refreshInbox(force){if(!me||(!force&&Date.now()-inboxAt<3000))return;inboxAt=Date.now();try{const r=await api("/api/inbox");me.inbox=r.counts;setBadge(r.counts.badge)}catch(e){}}
 const ST={open:"Venter",approved:"Godkendt",rejected:"Afvist"};
@@ -111,28 +126,35 @@ async function start(){
 }
 function renderTabs(active){tabs.innerHTML=`<a role="tab" href="#klasse-alle" aria-selected="${active==="alle"}">Alle<small>${students.length}</small></a>`+GROUPS.map(c=>`<a role="tab" href="#klasse-${c}" aria-selected="${c===active}">${gl(c)}<small>${students.filter(s=>s.cls===c).length}</small></a>`).join("")}
 function listView(){
-  const all=cls==="alle",list=students.filter(s=>(all||s.cls===cls)&&s.name.toLowerCase().includes(q.toLowerCase()));
-  app.innerHTML=`<div class="bar"><div><h2>${all?"Alle sider":cls===T?"Lærere":"Klasse "+esc(cls)}</h2><p>${list.length} ${all?"deltagere":cls===T?"lærere":"elever"}, sorteret efter fornavn. Klik på et navn for at åbne siden.</p></div><input class="search" id="q" type="search" placeholder="Søg efter navn" value="${esc(q)}" aria-label="Søg efter navn"></div>
-  <div class="grid">${list.map(s=>`<a class="st" href="#elev-${esc(s.id)}">${av(s)}<div><b>${esc(s.name)}${s.id===me.id?" (dig)":""}</b><span>${all?esc(gl(s.cls))+" · ":""}${canEdit(s.id)&&s.id!==me.id?"✎ Du kan skrive her":s.chars||s.photos?"Læs siden":"Ingen tekst endnu"}</span></div></a>`).join("")||`<div class="empty">${students.some(s=>all||s.cls===cls)?`Ingen matcher "${esc(q)}".`:"Ingen i denne gruppe endnu."}</div>`}</div>`;
+  redraw=listView;
+  const all=cls==="alle",list=students.filter(s=>(all||s.cls===cls)&&s.name.toLowerCase().includes(q.toLowerCase())),bog=bogD();
+  const note=s=>books()?(!bog&&all?esc(gl(s.cls))+(bookNote(s)?" · ":""):"")+bookNote(s):`${all?esc(gl(s.cls))+" · ":""}${canEdit(s.id)&&s.id!==me.id?"✎ Du kan skrive her":isEmpty(s)?"Ingen tekst endnu":"Læs siden"}`;
+  const none=`<div class="empty">${students.some(s=>all||s.cls===cls)?`Ingen matcher "${esc(q)}".`:"Ingen i denne gruppe endnu."}</div>`;
+  const grid=l=>`<div class="grid">${l.map(s=>card(s,note(s))).join("")}</div>`;
+  const title=bog&&all?"Hele årgangen":all?"Alle sider":cls===T?"Lærere":"Klasse "+esc(cls);
+  const box=`<input class="search" id="q" type="search" ${bog?"":`placeholder="Søg efter navn" `}value="${esc(q)}" aria-label="Søg efter navn">`;
+  app.innerHTML=`<div class="bar"><div><h2>${title}</h2>${bog?"":`<p>${list.length} ${all?"deltagere":cls===T?"lærere":"elever"}, sorteret efter fornavn. Klik på et navn for at åbne siden.</p>`}</div>${bog?`<div class="sw"><label for="q">Find et navn</label>${box}</div>`:box}</div>
+  ${!list.length?none:bog&&all?GROUPS.map(g=>[g,list.filter(s=>s.cls===g)]).filter(x=>x[1].length).map(([g,l])=>`<section class="grp"><h3>${esc(gl(g))}</h3>${grid(l)}</section>`).join(""):grid(list)}`;
   const i=document.getElementById("q");i.addEventListener("input",()=>{q=i.value;const p=i.selectionStart;listView();const j=document.getElementById("q");j.focus();j.setSelectionRange(p,p)});
 }
 const picsHTML=ps=>ps.length?`<div class="pics">${ps.map((p,i)=>`<button type="button" data-src="/api/photos/${esc(p)}" aria-label="Vis billede ${i+1}"><img src="/api/photos/${esc(p)}" alt="Billede ${i+1}" loading="lazy"></button>`).join("")}</div>`:"";
 const hasContent=p=>!!(p.text||p.blunder||p.ten_years||p.quotes.length||p.photos.length);
+const quotesHTML=p=>`<ul class="quotes">${p.quotes.map(c=>`<li><p>»${esc(c.q)}«</p>${c.w?`<small>${esc(c.w)}</small>`:""}</li>`).join("")}</ul>`;
 function pageHTML(p){const fn=esc(first(p.student.name));
   const sec=(t,x,c="")=>x?`<section class="msg part ${c}"><h3>${t}</h3><p class="pagetext">${esc(x)}</p></section>`:"";
   const lidt=p.text||p.photos.length?`<section class="msg part"><h3>Lidt om ${fn}</h3>${p.text?`<p class="pagetext">${esc(p.text)}</p>`:""}${picsHTML(p.photos)}</section>`:"";
   const two=p.blunder||p.ten_years?`<div class="duo">${sec("Pinlig situation / Største bommert",p.blunder,"soft")}${sec("Om ti år",p.ten_years,"blue")}</div>`:"";
-  const quotes=p.quotes.length?`<section class="msg part"><h3>Citater</h3><ul class="quotes">${p.quotes.map(c=>`<li><p>»${esc(c.q)}«</p>${c.w?`<small>${esc(c.w)}</small>`:""}</li>`).join("")}</ul></section>`:"";
+  const quotes=p.quotes.length&&!bogD()?`<section class="msg part"><h3>Citater</h3>${quotesHTML(p)}</section>`:"";
   const body=hasContent(p)?`<article>${lidt}${two}${quotes}<div id="rx"></div>${p.updated?`<p class="meta">Sidst rettet ${fmt(p.updated)}${p.updated_by?" af "+esc(p.updated_by):""}</p>`:""}</article>`:`<div class="empty">Der står ikke noget på ${fn}s side endnu.</div>`;
   return body+(p.editors?`<p class="note">Skriver på denne side: ${p.editors.length?p.editors.map(esc).join(", "):"ingen endnu"}${me.admin?" (ret under Redaktion)":""}</p>`:"")}
 function formHTML(p){const fn=esc(first(p.student.name));return `<form class="sheet" id="f" novalidate>
-  <label for="fText" class="sheet-l">Lidt om ${fn}</label><p class="hint" id="fTextH">Hvem er ${fn}, og hvad vil I huske? Alle med rettigheder skriver i den samme tekst.</p>
-  <textarea id="fText" class="bigtext" maxlength="6000" aria-describedby="fTextH">${esc(p.text)}</textarea><p class="count" id="cnt"></p>
-  <label for="fBl" class="sheet-l">Pinlig situation / Største bommert</label><p class="hint" id="fBlH">Vælg noget, ${fn} selv kan grine af. Ingen sårende historier.</p>
+  <label for="fText" class="sheet-l">Lidt om ${fn}</label><p class="hint" id="fTextH">${p.student.cls===T?`Hvem er ${fn}, og hvad vil I huske?`:`Hvem er ${fn}, når læreren ikke kigger?`} Alle, der har fået lov, skriver i den samme tekst.</p>
+  <div class="tw"><textarea id="fText" class="bigtext" maxlength="6000" aria-describedby="fTextH">${esc(p.text)}</textarea></div><p class="count" id="cnt"></p>
+  <label for="fBl" class="sheet-l">Pinlig situation / Største bommert</label><p class="hint" id="fBlH">${fn} skal også kunne grine af den. Ingen sårende historier.</p>
   <textarea id="fBl" class="smalltext" maxlength="400" aria-describedby="fBlH">${esc(p.blunder)}</textarea><p class="count" id="cntBl"></p>
-  <label for="fTi" class="sheet-l">Om ti år</label><p class="hint" id="fTiH">Kun 1 til 2 sætninger: Hvor er ${fn} om ti år?</p>
+  <label for="fTi" class="sheet-l">Om ti år</label><p class="hint" id="fTiH">Hvor er ${fn} i 2037? En sætning eller to er nok.</p>
   <textarea id="fTi" class="smalltext" maxlength="200" aria-describedby="fTiH">${esc(p.ten_years)}</textarea><p class="count" id="cntTi"></p>
-  <fieldset class="qset"><legend class="sheet-l">Citater</legend><p class="hint">Ting, ${fn} har sagt. Skriv gerne, hvor eller hvornår det var.</p><div id="qs"></div><button class="btn ghost" type="button" id="qAdd">+ Tilføj citat</button></fieldset>
+  <fieldset class="qset"><legend class="sheet-l">Citater</legend><p class="hint">Hvad siger ${fn} altid? Og hvor eller hvornår?</p><div id="qs"></div><button class="btn ghost" type="button" id="qAdd">+ Tilføj citat</button></fieldset>
   <div class="sheet-bar"><span class="meta" style="margin:0">${p.updated?`Sidst gemt ${fmt(p.updated)}${p.updated_by?" af "+esc(p.updated_by):""}`:"Siden er tom. Begynd bare at skrive."}</span></div><div id="rx"></div>
   <label>Billeder (valgfrit, højst 12)</label>${me.admin?"":`<p class="note" style="margin:0 0 8px">Du kan tilføje billeder. Gemte billeder kan kun udvalget slette.</p>`}<div class="drop" id="drop" role="button" tabindex="0">Træk billeder hertil eller <u>vælg filer</u><input type="file" id="file" accept="image/jpeg,image/png,image/webp" multiple></div><div class="thumbs" id="thumbs"></div>
   <label class="check"><input type="checkbox" id="fOk" ${p.photos.length?"checked":""}><span>Alle, der kan genkendes på billederne, har sagt ja til at være med i blåbogen, og jeg har selv taget billederne eller har fået lov af fotografen.</span></label>
@@ -140,16 +162,26 @@ function formHTML(p){const fn=esc(first(p.student.name));return `<form class="sh
   <button class="btn" type="submit" id="fSend" style="margin-top:18px">Gem siden</button><div class="err" id="err" role="alert"></div>
   ${p.editors?`<p class="note">Skriver på denne side: ${p.editors.length?p.editors.map(esc).join(", "):"ingen endnu"}</p>`:""}</form>`}
 async function studentView(s){
-  app.innerHTML=`<a class="back" href="#klasse-${esc(s.cls)}">← Tilbage til ${esc(gl(s.cls))}</a><div class="who">${av(s)}<div><h2>${esc(s.name)}</h2><p>${esc(gl(s.cls))}</p></div></div><div id="pv"><div class="empty">Henter ...</div></div>`;
+  app.innerHTML=`<a class="back tb" href="#klasse-${esc(s.cls)}">← Tilbage til ${esc(gl(s.cls))}</a><div class="who">${av(s)}<div><h2><span class="nm">${esc(s.name)}</span><span class="sk">Skriv om ${esc(first(s.name))}</span></h2><p><span class="sk">${esc(s.name)}, </span>${esc(gl(s.cls))}</p></div></div><div id="pv"><div class="empty">Henter ...</div></div>`;
   let p;try{p=await api("/api/pages/"+encodeURIComponent(s.id))}catch(e){if(e.message!=="login")document.getElementById("pv").innerHTML=`<div class="empty">${esc(e.message)}</div>`;return}
   if(hsh()!=="elev-"+s.id)return;
   const pv=document.getElementById("pv"),fn=esc(first(s.name));
-  if(p.can_edit){pv.innerHTML=formHTML(p)+(me.admin?`<div class="form" id="hist" style="margin-top:18px"><h3>Tidligere udgaver</h3><p class="sub">Kun udvalget kan se dem. De sidste 20 udgaver af teksten gemmes, så en slettet eller ødelagt tekst kan hentes tilbage.</p><button class="btn ghost full" type="button" id="histB">Vis tidligere udgaver</button><div class="err" id="histE" role="alert"></div><div id="histL"></div></div>`:"");bindForm(p,()=>studentView(s));drawReacts(p);if(me.admin)document.getElementById("histB").addEventListener("click",()=>historyList(s));return}
+  if(p.can_edit){redraw=null;document.querySelector(".who").classList.add("skriv");pv.innerHTML=formHTML(p)+(me.admin?`<div class="form" id="hist" style="margin-top:18px"><h3>Tidligere udgaver</h3><p class="sub">Kun udvalget kan se dem. De sidste 20 udgaver af teksten gemmes, så en slettet eller ødelagt tekst kan hentes tilbage.</p><button class="btn ghost full" type="button" id="histB">Vis tidligere udgaver</button><div class="err" id="histE" role="alert"></div><div id="histL"></div></div>`:"");bindForm(p,()=>studentView(s));drawReacts(p);if(me.admin)document.getElementById("histB").addEventListener("click",()=>historyList(s));return}
   const lockedAll=!!(me.lock&&me.lock.locked)&&!p.locked_out,canAsk=!p.own&&!p.locked_out&&!lockedAll;
-  pv.innerHTML=`<div class="page"><section>${pageHTML(p)}<button class="linkbtn" type="button" id="repB">Meld indhold til udvalget</button></section><div class="form"><h3>${p.locked_out||lockedAll?"Låst":p.own?"Din side":"Kun læse"}</h3><p class="sub" style="margin:0" id="accP">${p.locked_out?`Siderne er låst, fordi blåbogen skal trykkes. Skal der rettes noget på ${fn}s side, så skriv til udvalget.`:p.own?"Det her er din side. Andre skriver den til dig, så du kan læse den, men ikke rette den.":lockedAll?"Siderne er låst, fordi blåbogen skal trykkes. Nu kan man kun læse.":p.request==="open"?`Du har spurgt om lov til at skrive på ${fn}s side. Udvalget kigger på det.`:p.request==="rejected"?`Udvalget har sagt nej til din sidste anmodning om ${fn}s side. Du kan spørge igen eller skrive til udvalget på Teams.`:`Vil du skrive på ${fn}s side? Spørg udvalget om lov her.`}</p>${canAsk?`<button class="btn full" type="button" id="accB" style="margin-top:14px" ${p.request==="open"?"disabled":""}>${p.request==="open"?"Anmodning sendt":"Spørg om lov til at skrive"}</button>`:""}</div></div>`;
-  document.getElementById("repB").addEventListener("click",()=>openReport(s));
-  const ab=document.getElementById("accB");if(ab)ab.addEventListener("click",()=>openAccess(s));
-  drawReacts(p);
+  // the neighbours in the same class, for "Forrige" and "Næste" in the standard design
+  const same=students.filter(x=>x.cls===s.cls),at=same.findIndex(x=>x.id===s.id),step=(x,t)=>x?`<a href="#elev-${esc(x.id)}">${t}: ${esc(x.name)}</a>`:"<span></span>";
+  const draw=()=>{
+    const accP=`<p class="sub" style="margin:0" id="accP">${p.locked_out?`Siderne er låst, fordi blåbogen skal trykkes. Skal der rettes noget på ${fn}s side, så skriv til udvalget.`:p.own?"Det her er din side. Andre skriver den til dig, så du kan læse den, men ikke rette den.":lockedAll?"Siderne er låst, fordi blåbogen skal trykkes. Nu kan man kun læse.":p.request==="open"?`Du har spurgt om lov til at skrive på ${fn}s side. Udvalget kigger på det.`:p.request==="rejected"?`Udvalget har sagt nej til din sidste anmodning om ${fn}s side. Du kan spørge igen eller skrive til udvalget på Teams.`:`Vil du skrive på ${fn}s side? Spørg udvalget om lov her.`}</p>`,accB=`${canAsk?`<button class="btn full" type="button" id="accB" style="margin-top:14px" ${p.request==="open"?"disabled":""}>${p.request==="open"?"Anmodning sendt":"Spørg om lov til at skrive"}</button>`:""}`,title=`${p.locked_out||lockedAll?"Låst":p.own?"Din side":"Kun læse"}`,rep=`<button class="linkbtn" type="button" id="repB">Meld indhold til udvalget</button>`;
+    if(!bogD())pv.innerHTML=`<div class="page"><section>${pageHTML(p)}${rep}</section><div class="form"><h3>${title}</h3>${accP}${accB}</div></div>`;
+    else{
+      const quotes=p.quotes.length?`<section class="qbook s${shade(s)}"><div><h3>Citater</h3>${quotesHTML(p)}</div></section>`:"",acc=`<div class="acc">${canAsk?"":`<h3>${title}</h3>`}${accP}${accB}</div>`;
+      pv.innerHTML=(hasContent(p)?`<div class="page read"><section>${pageHTML(p)}${rep}</section><aside>${quotes}${acc}</aside></div>`:`<div class="tomside">${card({...s,chars:0,photos:0},"tom endnu")}<div><p class="big">Der står ikke noget om ${fn} endnu.${canAsk&&p.request!=="open"?" Kender du en god historie?":""}</p>${acc}</div></div>`)+`<nav class="bladr" aria-label="Bladr i klassen">${step(same[at-1],"Forrige")}${step(same[at+1],"Næste")}</nav>`;
+    }
+    document.getElementById("repB")?.addEventListener("click",()=>openReport(s));
+    document.getElementById("accB")?.addEventListener("click",()=>openAccess(s));
+    drawReacts(p);
+  };
+  redraw=draw;draw();
 }
 const histText=v=>[["Lidt om",v.text],["Pinlig situation / Største bommert",v.blunder],["Om ti år",v.ten_years],["Citater",v.quotes.map(c=>`»${c.q}«${c.w?` (${c.w})`:""}`).join("\n")]].filter(x=>x[1]).map(x=>x[0]+":\n"+x[1]).join("\n\n");
 async function historyList(s){
@@ -159,9 +191,10 @@ async function historyList(s){
   l.querySelectorAll("[data-hist]").forEach(b=>b.addEventListener("click",()=>{const he=document.getElementById("histE");he.textContent="";if(dirty){he.textContent="Gem eller fortryd dine ændringer først.";return}confirmDo("Gendan denne udgave?","Den nuværende tekst bliver erstattet. Den gemmes også som tidligere udgave, så du kan skifte tilbage.",async()=>{try{await api(`/api/admin/pages/${encodeURIComponent(s.id)}/history/${b.dataset.hist}/restore`,{method:"POST"});await load();studentView(s)}catch(x){if(x.message!=="login")he.textContent=x.message}},"Gendan")}));
 }
 function mineView(){
+  redraw=mineView;
   const list=students.filter(s=>me.can_edit.includes(s.id));
   app.innerHTML=`<section class="mine"><div class="bar"><div><h2>Jeg skriver</h2><p>${me.admin?"Som redaktion kan du skrive på alle sider.":"Her er de sider, du har fået lov til at skrive på. Alle andre sider kan du læse under Alle sider. Vil du skrive på flere, så åbn personens side og spørg om lov."}</p></div></div>
-  <div class="grid">${list.map(s=>`<a class="st" href="#elev-${esc(s.id)}">${av(s)}<div><b>${esc(s.name)}</b><span>${esc(gl(s.cls))} · ${s.chars?s.chars+" tegn":"tom"}${s.photos?" · "+s.photos+" billeder":""}</span></div></a>`).join("")||(me.admin?"":`<div class="empty">Du har ikke fået lov til at skrive på nogen sider endnu.</div>`)}</div></section>`;
+  <div class="grid">${list.map(s=>card(s,`${esc(gl(s.cls))} · ${s.chars?s.chars+" tegn":"tom"}${s.photos?" · "+s.photos+" billeder":""}`)).join("")||(me.admin?"":`<div class="empty">Du har ikke fået lov til at skrive på nogen sider endnu.</div>`)}</div></section>`;
 }
 function bindForm(p,onDone){
   dirty=false;
@@ -292,7 +325,8 @@ function route(){
   if(dirty&&location.hash!==lastHash){if(!confirm("Du har ændringer, som ikke er gemt. Vil du forlade siden alligevel?")){history.replaceState(null,"",lastHash||"#");return}dirty=false}
   lastHash=location.hash;
   const lh=hsh();
-  if(lh==="impressum"||lh==="datenskydd"||lh==="databeskyttelse"){if(me)renderTabs(null);legalView(lh);return}
+  redraw=null;view(me?"in":"out");
+  if(LEGALS.includes(lh)){if(me)renderTabs(null);legalView(lh);return}
   if(!me){showLogin();return}
   if(me.key_setup&&me.cls==="admin"){renderTabs(null);keySetupView();return}
   const h=hsh();["navK","navM","navA","navS","navI"].forEach(i=>document.getElementById(i).removeAttribute("aria-current"));
