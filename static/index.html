@@ -9,6 +9,7 @@
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="theme-color" content="#1d3f9e">
 <title>Blåbog 2027</title>
+<script src="/theme.js"></script>
 <style>
 @font-face{font-family:"DM Serif Display";src:url(/fonts/dm-serif-display-latin-400-normal.woff2) format("woff2");font-weight:400;font-display:swap}
 @font-face{font-family:Figtree;src:url(/fonts/figtree-latin-400-normal.woff2) format("woff2");font-weight:400;font-display:swap}
@@ -67,7 +68,6 @@ main{padding-block:28px 56px;min-height:50vh}
 .st:hover{border-color:var(--blue);transform:translateY(-2px)}
 .av{width:48px;height:48px;border-radius:50%;flex:none;display:grid;place-items:center;font-weight:700;color:#fff;font-size:17px}
 .st b{display:block;line-height:1.25}
-.st span{font-size:14px;color:var(--soft)}
 .empty{padding:28px;border:1px dashed var(--line);border-radius:16px;color:var(--soft);text-align:center}
 .page{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:32px;align-items:start}
 .who{display:flex;gap:16px;align-items:center;margin-bottom:20px}
@@ -220,14 +220,38 @@ dialog h3{font-size:28px;margin-bottom:6px}
 .quotes p{margin:0;font:400 23px/1.28 "DM Serif Display",Georgia,serif;overflow-wrap:anywhere}
 .quotes small{display:block;margin-top:6px;font-size:14px;color:var(--soft)}
 .sheet-bar{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;margin-top:8px}
+/* light/dark and design buttons; the parts below .only-bog are only shown in the standard design (bog.css) */
+.st div>span{font-size:14px;color:var(--soft)}
+.st b small{font:inherit}
+.top .nav{margin-left:auto}
+.looks{display:flex;gap:8px;align-items:center}
+.lk{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:10px 16px;border-radius:999px;border:1px solid rgba(255,255,255,.35);background:none;color:inherit;cursor:pointer}
+.lk:hover{background:#fff;color:var(--blue)}
+.lk i{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;background:linear-gradient(90deg,currentColor 50%,transparent 50%)}
+.dsg{position:relative}
+.menu{position:absolute;right:0;top:calc(100% + 4px);z-index:9;width:250px;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);box-shadow:0 10px 30px rgba(0,0,0,.2)}
+.menu button{display:block;width:100%;min-height:44px;padding:8px 12px 8px 34px;border:0;border-radius:4px;background:none;text-align:left;cursor:pointer;position:relative;font-size:16px;line-height:1.3}
+.menu button:hover{background:light-dark(#e8edf8,#3a3b40)}
+.menu button[aria-pressed=true]{font-weight:600}
+.menu button[aria-pressed=true]::before{content:"✓";position:absolute;left:12px}
+.menu small{display:block;font-weight:400;font-size:14px;color:var(--soft)}
+.top{z-index:3}.cover{overflow:visible}
+#menuB,.front,.inb .t,.foot .rg,.sk{display:none}
 </style>
+<link rel="stylesheet" href="/bog.css">
 </head>
 <body>
 <div class="cover">
   <div class="wrap">
     <div class="top">
       <a class="brand" href="#klasser"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="6" y="4" width="26" height="32" rx="3" fill="#f2c14e"/><rect x="9" y="4" width="23" height="32" rx="2" fill="#2a52c4"/><path d="M14 13h13M14 18h13M14 23h8" stroke="#f2c14e" stroke-width="2" stroke-linecap="round"/></svg><b>Blåbog 2027</b></a>
-      <nav class="nav" id="nav" hidden><a href="#klasse-alle" id="navK">Alle sider</a><a href="#" id="navS">Min side</a><a href="#mine" id="navM">Jeg skriver</a><a href="#redaktion" id="navA" hidden>Redaktion</a><a href="#indbakke" id="navI" class="inb" aria-label="Indbakke" title="Indbakke"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l2.2-7.3A1.5 1.5 0 0 1 7.6 4.6h8.8a1.5 1.5 0 0 1 1.4 1.1L20 13M4 13v5.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V13M4 13h4.5l1.2 2.4h4.6l1.2-2.4H20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span class="bdg" id="navIB" hidden></span></a><a href="#" id="logout">Log ud</a></nav>
+      <nav class="nav" id="nav" hidden><a href="#klasse-alle" id="navK">Alle sider</a><a href="#" id="navS">Min side</a><a href="#mine" id="navM">Jeg skriver</a><a href="#redaktion" id="navA" hidden>Redaktion</a><a href="#indbakke" id="navI" class="inb" aria-label="Indbakke" title="Indbakke"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13l2.2-7.3A1.5 1.5 0 0 1 7.6 4.6h8.8a1.5 1.5 0 0 1 1.4 1.1L20 13M4 13v5.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V13M4 13h4.5l1.2 2.4h4.6l1.2-2.4H20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span class="t">Indbakke</span><span class="bdg" id="navIB" hidden></span></a><a href="#" id="logout">Log ud</a></nav>
+      <div class="looks">
+        <button class="lk" type="button" id="themeB"><i aria-hidden="true"></i><span>Mørk</span></button>
+        <div class="dsg"><button class="lk" type="button" id="designB" aria-expanded="false" aria-controls="designM">Design</button>
+          <div class="menu" id="designM" role="group" aria-label="Vælg design" hidden><button type="button" data-pick="bog">Bøger<small>Standard</small></button><button type="button" data-pick="original">Original<small>Som siden så ud før</small></button><button type="button" data-pick="original-bog">Original med bøger<small>Med et bogomslag til hver</small></button></div></div>
+        <button class="lk" type="button" id="menuB" aria-expanded="false">Menu</button>
+      </div>
     </div>
     <div class="hero">
       <h1 id="heroT">Én side til hver, skrevet af dem, der kender dig</h1>
@@ -238,14 +262,14 @@ dialog h3{font-size:28px;margin-bottom:6px}
   </div>
 </div>
 <main class="wrap" id="app"></main>
-<footer class="foot"><div class="wrap">
+<footer class="foot"><div class="wrap info" id="info">
   <div><b>Et selvstændigt projekt</b>Blåbog-siden er et privat elevprojekt og drives ikke af {{SCHOOL_NAME}}. Dit navn kommer kun med, hvis du selv beder om en kode via Microsoft Teams.</div>
   <div><b>Dine data</b>Vi gemmer dit navn, din klasse, tekster og billeder, og hvem der har skrevet, reageret eller meldt noget. Alt ligger på en lejet server i Tyskland, bruges kun til blåbogen og slettes senest 4 uger efter, at blåbogen er udleveret.</div>
   <div><b>Hvem kan læse og skrive</b>Alle, der er logget ind, kan læse alle sider. Kun dem, udvalget har givet lov, kan skrive på en side. Din egen side kan du læse, men ikke rette.</div>
   <div><b>Lærere</b>Lærere får deres egen side ligesom eleverne, med tekst og billeder.</div>
   <div><b>Billeder af andre</b>Upload kun billeder, hvor alle på billedet har sagt ja til, at det kommer med i blåbogen, og som du selv har taget eller har fået lov til at bruge. Professionelle klassebilleder må kun bruges med lov fra fotografen. Vil du have et billede af dig fjernet, så skriv til blåbogsudvalget.</div>
   <div><b>Regler for tekster</b>Skriv ikke noget sårende eller usandt om andre, og intet om helbred, religion, seksualitet eller politik. Udvalget læser alle sider før trykningen og kan forkorte eller fjerne tekster. Fjerner vi noget, får forfatteren besked om hvorfor.</div>
-</div><div class="wrap legal-links"><a href="#impressum">Impressum und Kontakt</a><a href="#datenskydd">Datenschutzerklärung</a><a href="#databeskyttelse">Databeskyttelse (dansk)</a><span class="ver">Version 1.10</span></div></footer>
+</div><div class="wrap legal-links"><a class="rg" href="#regler">Regler og dine data</a><a href="#impressum">Impressum und Kontakt</a><a href="#datenskydd">Datenschutzerklärung</a><a href="#databeskyttelse">Databeskyttelse (dansk)</a><span class="ver">Version 1.11</span></div></footer>
 
 <dialog id="lb"><img id="lbImg" alt=""><button class="btn" type="button" id="lbClose">Luk</button></dialog>
 <dialog id="perm" class="perm"><h3 id="permT">Rettigheder</h3><p class="sub" id="permP"></p><input class="search" id="permQ" type="search" placeholder="Søg efter navn" aria-label="Søg efter navn" style="width:100%"><div class="plist" id="permL"></div><div class="err" id="permE" role="alert"></div><div class="acts"><button class="btn" type="button" id="permSave">Gem rettigheder</button><button class="btn ghost" type="button" id="permNo">Annullér</button></div></dialog>
