@@ -394,6 +394,7 @@ def test_launch_gate_and_preview_link():
         "import app; from fastapi.testclient import TestClient\n"
         "c=TestClient(app.app)\n"
         "r=c.get('/'); assert r.status_code==200 and 'under opbygning' in r.text and 'Max Mustermann' in r.text, r.text[:200]\n"
+        "assert 'i starten af januar 2027' in r.text and '1. januar' not in r.text.lower()\n"
         "assert '{{' not in r.text and 'noindex' in r.headers['x-robots-tag']\n"
         "assert c.get('/app.js').text.count('under opbygning')==1\n"
         "assert c.post('/api/login',json={'code':'X'}).status_code==503\n"
