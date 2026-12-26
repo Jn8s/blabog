@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12 (opening in early January, login page without class names)
+- The login page no longer names the classes, the same as the waiting page.
+- The "under construction" page and the API message say "i starten af januar 2027" instead of 1 January. The opening itself still follows `LAUNCH_AT` in `.env`.
+
 ## 1.11.3 (waiting page without class names)
 - The "under construction" page no longer names the classes.
 

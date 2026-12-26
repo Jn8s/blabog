@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.11.3"
+VERSION = "1.12"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -1200,7 +1200,7 @@ class LaunchGate:
                 if k == "blabog_preview" and hmac.compare_digest(v.encode(), self.token.encode()):
                     return await self.app(scope, receive, send)
         if path.startswith("/api/"):
-            return await self.reply(send, 503, json.dumps({"detail": "Blåbog åbner 1. januar 2027."}).encode(),
+            return await self.reply(send, 503, json.dumps({"detail": "Blåbog åbner i starten af januar 2027."}).encode(),
                                     [(b"content-type", b"application/json")])
         return await self.reply(send, 200, soon_html().encode(), [(b"content-type", b"text/html; charset=utf-8"),
                                                                   (b"cache-control", b"no-store")])
