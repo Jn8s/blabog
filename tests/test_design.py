@@ -17,7 +17,7 @@ def test_no_inline_scripts():
 
 
 def test_every_font_in_the_css_is_downloaded():
-    used = set(re.findall(r"/fonts/([\w-]+\.woff2)", HTML + (ROOT / "static/bog.css").read_text()))
+    used = set(re.findall(r"/fonts/([\w-]+\.woff2)", HTML + (ROOT / "static/bog.css").read_text() + (ROOT / "soon.html").read_text()))
     assert used and used == set(re.findall(r"/files/([\w-]+\.woff2)", (ROOT / "fetch_fonts.py").read_text()))
 
 

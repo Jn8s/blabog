@@ -169,7 +169,7 @@
   main,.cover>.wrap,.foot .wrap{padding-inline:clamp(20px,5.6vw,72px)}
   main{flex:1;display:flex;flex-direction:column;justify-content:space-between;gap:48px;padding-block:clamp(24px,6vw,72px) 16px;max-width:none;width:100%}
   .front{display:block}
-  .front h2{font-size:clamp(64px,16vw,204px);line-height:.9;letter-spacing:-.035em}
+  .front h2{font-size:clamp(min(64px,17.5vw),16vw,204px);line-height:.9;letter-spacing:-.035em}
   .front p{font:500 clamp(24px,3.4vw,44px)/1.35 Besley,Georgia,serif;margin:28px 0 0}
   .login{margin:0;max-width:480px;background:none;border:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 8px}
   .login>*{grid-column:1/-1}

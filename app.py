@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.11.1"
+VERSION = "1.11.2"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -537,7 +537,7 @@ async def request_access(uid: str, req: Request):
         if request_state(c, u, sid) == "open":
             raise HTTPException(400, "Du har allerede spurgt. Udvalget kigger på det.")
         if c.execute("SELECT COUNT(*) FROM access_requests WHERE requester_id=? AND status='open'", (u["id"],)).fetchone()[0] >= 30:
-            raise HTTPException(400, "Du har mange åbne anmodninger. Vent, til udvalget har svaret.")
+            raise HTTPException(400, "Du har spurgt om mange sider. Vent, til udvalget har svaret.")
         c.execute("INSERT INTO access_requests(requester_id,student_id,note,created) VALUES(?,?,?,?)", (u["id"], sid, note, now()))
     return {"ok": True, "request": "open"}
 

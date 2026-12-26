@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.2 (waiting page in the new look, more natural texts)
+- The "under construction" page (`soon.html`) looks like the front of the book, the same as the login page. It has no design or dark mode buttons and follows the setting of the device.
+- Its heading "Sådan kommer du med" is now "Sådan er du med".
+- The Danish texts in menus, buttons, headings and hints read more naturally, e.g. "Skriv om andre" instead of "Jeg skriver". Legal texts and consent texts are unchanged.
+
 ## 1.11.1 (two designs)
 - The design button has two choices: "Bøger" (standard) and "Original med bøger". The original without book covers is gone; a browser that had saved it gets the original with book covers.
 
