@@ -1,6 +1,6 @@
 # Blåbog
 
-A small self-hosted yearbook ("blåbog") website for final-year classes. Every student and teacher has one page with a shared text and photos. Everyone who is logged in can read every page; only people an admin gives writing rights can write on a page, and nobody can edit their own page. The interface is in Danish, the legal texts (Impressum, Datenschutzerklärung) are in German with a Danish translation.
+A small self-hosted yearbook ("blåbog") website for final-year classes. Every student and teacher has one page with four parts (about, most embarrassing moment, in ten years, quotes) and photos. Everyone who is logged in can read every page; only people an admin gives writing rights can write on a page, and nobody can edit their own page. The interface is in Danish, the legal texts (Impressum, Datenschutzerklärung) are in German with a Danish translation.
 
 Stack: Python (FastAPI, uvicorn, Pillow), SQLite, one static HTML file, Docker.
 

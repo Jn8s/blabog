@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.9.3"
+VERSION = "1.10"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -26,6 +26,8 @@ CLASSES = ["24a", "24s", "24x", "24dem"]
 TEACHER = "lærer"
 GROUPS = CLASSES + [TEACHER]
 MAX_TEXT, MAX_PHOTOS, MAX_BYTES, MAX_SIDE = 6000, 12, 15_000_000, 2400
+# The parts of a page besides "Lidt om" (pages.text): two short texts and a list of quotes.
+MAX_BLUNDER, MAX_TEN_YEARS, MAX_QUOTES, MAX_QUOTE, MAX_QUOTE_WHERE = 400, 200, 20, 200, 60
 MAX_PAGE_BODY = 200_000_000  # PUT /api/pages/{id}: text + 12 photos of 15 MB (same limit as in deploy/Caddyfile)
 MAX_BODY = 65_536            # every other request (small JSON)
 SESSION_DAYS = 30
@@ -224,6 +226,13 @@ def init():
         # 1.8: which code key each login code is stored under (0 = BLABOG_SECRET only, as in 1.6/1.7)
         if "key_ver" not in [r["name"] for r in c.execute("PRAGMA table_info(students)")]:
             c.execute("ALTER TABLE students ADD COLUMN key_ver INTEGER NOT NULL DEFAULT 0")
+        # 1.10: a page has four parts. The old text stays as "Lidt om". In page_history NULL means "saved before 1.10",
+        # so restoring such a version leaves the newer parts alone.
+        for t, kind in (("pages", "TEXT NOT NULL DEFAULT ''"), ("page_history", "TEXT")):
+            have = [r["name"] for r in c.execute(f"PRAGMA table_info({t})")]
+            for col in ("blunder", "ten_years", "quotes"):
+                if col not in have:
+                    c.execute(f"ALTER TABLE {t} ADD COLUMN {col} {kind}")
         if not c.execute("SELECT 1 FROM students WHERE admin=1").fetchone():
             code = new_code()
             c.execute("INSERT INTO students(name,cls,code_hash,admin,created,uid,key_ver) VALUES(?,?,?,1,?,?,?)",
@@ -414,11 +423,16 @@ def inbox_seen(req: Request):
         return inbox_counts(c, u)
 
 
+# characters on a page over all four parts (p = pages, may be NULL from a LEFT JOIN)
+CHARS = """(LENGTH(COALESCE(p.text,'')) + LENGTH(COALESCE(p.blunder,'')) + LENGTH(COALESCE(p.ten_years,'')) +
+    COALESCE((SELECT SUM(LENGTH(json_extract(j.value,'$.q'))) FROM json_each(NULLIF(p.quotes,'')) j),0))"""
+
+
 @app.get("/api/students")
 def students(req: Request):
     user(req)
     with db() as c:
-        rows = c.execute("""SELECT s.uid id,s.name,s.cls,LENGTH(COALESCE(p.text,'')) chars,
+        rows = c.execute(f"""SELECT s.uid id,s.name,s.cls,{CHARS} chars,
             (SELECT COUNT(*) FROM page_photos f WHERE f.student_id=s.id) photos
             FROM students s LEFT JOIN pages p ON p.student_id=s.id WHERE s.cls!='admin'""").fetchall()
     return [dict(r) for r in rows]
@@ -451,7 +465,10 @@ def page_dict(c, u, sid):
     p = c.execute("""SELECT p.*, b.name updated_by_name FROM pages p LEFT JOIN students b ON b.id=p.updated_by
         WHERE p.student_id=?""", (sid,)).fetchone()
     edit = can_edit(c, u, sid)
-    d = {"student": dict(s), "text": p["text"] if p else "", "version": p["version"] if p else 0,
+    d = {"student": dict(s), "text": p["text"] if p else "",
+         "blunder": p["blunder"] if p else "", "ten_years": p["ten_years"] if p else "",
+         "quotes": json.loads(p["quotes"] or "[]") if p else [],
+         "version": p["version"] if p else 0,
          "updated": p["updated"] if p else None,
          "photos": [r["uid"] for r in c.execute("SELECT uid FROM page_photos WHERE student_id=? ORDER BY pos", (sid,))],
          "can_edit": edit, "own": u["id"] == sid,
@@ -602,16 +619,39 @@ async def save_page(uid: str, req: Request):
         except (TypeError, ValueError):
             raise HTTPException(400, "Ugyldige data.")
         files = [f for f in form.getlist("files") if isinstance(f, StarletteUploadFile)]
-        return await _save_page(sid, u, str(form.get("text", "")), version, str(form.get("keep", "[]")),
+        # A part that is not sent (a tab still open from before 1.10) stays as it is.
+        parts = {k: str(form[k]) for k in ("blunder", "ten_years", "quotes") if k in form}
+        return await _save_page(sid, u, str(form.get("text", "")), parts, version, str(form.get("keep", "[]")),
                                 str(form.get("consent_photos", "0")), str(form.get("consent_privacy", "0")), files)
     finally:
         await form.close()
 
 
-async def _save_page(sid, u, text, version, keep, consent_photos, consent_privacy, files):
+def clean_quotes(raw):
+    """Quotes from the form: JSON list of {"q": quote, "w": where/when}. Empty rows are dropped. Returns JSON or ''."""
+    try:
+        rows = [(str(x.get("q") or "").strip(), str(x.get("w") or "").strip()) for x in json.loads(raw)]
+    except Exception:
+        raise HTTPException(400, "Ugyldige data.")
+    if any(w and not q for q, w in rows):
+        raise HTTPException(400, "Et citat mangler selve teksten.")
+    rows = [r for r in rows if r[0]]
+    if len(rows) > MAX_QUOTES:
+        raise HTTPException(400, f"Højst {MAX_QUOTES} citater pr. side.")
+    if any(len(q) > MAX_QUOTE or len(w) > MAX_QUOTE_WHERE for q, w in rows):
+        raise HTTPException(400, f"Et citat må højst være {MAX_QUOTE} tegn og stedet højst {MAX_QUOTE_WHERE} tegn.")
+    return json.dumps([{"q": q, "w": w} for q, w in rows], ensure_ascii=False) if rows else ""
+
+
+async def _save_page(sid, u, text, parts, version, keep, consent_photos, consent_privacy, files):
     text = text.strip()
     if len(text) > MAX_TEXT:
         raise HTTPException(400, f"Højst {MAX_TEXT} tegn.")
+    parts = {k: clean_quotes(v) if k == "quotes" else v.strip() for k, v in parts.items()}
+    if len(parts.get("blunder", "")) > MAX_BLUNDER:
+        raise HTTPException(400, f"Pinlig situation / Største bommert: højst {MAX_BLUNDER} tegn.")
+    if len(parts.get("ten_years", "")) > MAX_TEN_YEARS:
+        raise HTTPException(400, f"Om ti år: højst {MAX_TEN_YEARS} tegn.")
     if consent_privacy != "1":
         raise HTTPException(400, "Sæt kryds ved databeskyttelse.")
     files = [f for f in files if f.filename]
@@ -666,6 +706,8 @@ async def _save_page(sid, u, text, version, keep, consent_photos, consent_privac
             ON CONFLICT(student_id) DO UPDATE SET text=excluded.text, version=pages.version+1,
             consent_photos=excluded.consent_photos, updated=excluded.updated, updated_by=excluded.updated_by""",
                   (sid, text, 1 if (keep_ids or names) else 0, now(), u["id"]))
+        for col, v in parts.items():  # only the three fixed column names from save_page
+            c.execute(f"UPDATE pages SET {col}=? WHERE student_id=?", (v, sid))
         return page_dict(c, u, sid)
 
 
@@ -675,11 +717,12 @@ HISTORY_KEEP = 20
 def keep_history(c, sid):
     """Before a page text is overwritten, keep the previous version (last HISTORY_KEEP per page), so the committee
     can undo a wiped or vandalised text. Only admins can see it; it goes with the page, the person and 'Slet alt'."""
-    r = c.execute("SELECT version,text,updated,updated_by FROM pages WHERE student_id=?", (sid,)).fetchone()
+    r = c.execute("SELECT * FROM pages WHERE student_id=?", (sid,)).fetchone()
     if not r:
         return
-    c.execute("INSERT INTO page_history(student_id,version,text,updated,updated_by) VALUES(?,?,?,?,?)",
-              (sid, r["version"], r["text"], r["updated"], r["updated_by"]))
+    c.execute("""INSERT INTO page_history(student_id,version,text,blunder,ten_years,quotes,updated,updated_by)
+        VALUES(?,?,?,?,?,?,?,?)""", (sid, r["version"], r["text"], r["blunder"], r["ten_years"], r["quotes"],
+                                     r["updated"], r["updated_by"]))
     c.execute("""DELETE FROM page_history WHERE student_id=? AND id NOT IN
         (SELECT id FROM page_history WHERE student_id=? ORDER BY id DESC LIMIT ?)""", (sid, sid, HISTORY_KEEP))
 
@@ -689,8 +732,12 @@ def page_history(uid: str, req: Request):
     user(req, admin=True)
     with db() as c:
         sid = sid_of(c, uid)
-        return [dict(r) for r in c.execute("""SELECT h.id,h.version,h.text,h.updated,COALESCE(b.name,'') updated_by
-            FROM page_history h LEFT JOIN students b ON b.id=h.updated_by WHERE h.student_id=? ORDER BY h.id DESC""", (sid,))]
+        rows = [dict(r) for r in c.execute("""SELECT h.id,h.version,h.text,h.blunder,h.ten_years,h.quotes,h.updated,
+            COALESCE(b.name,'') updated_by FROM page_history h LEFT JOIN students b ON b.id=h.updated_by
+            WHERE h.student_id=? ORDER BY h.id DESC""", (sid,))]
+    for r in rows:
+        r["quotes"] = json.loads(r["quotes"] or "[]")
+    return rows
 
 
 @app.post("/api/admin/pages/{uid}/history/{hid}/restore")
@@ -700,13 +747,14 @@ def restore_history(uid: str, hid: int, req: Request):
         sid = sid_of(c, uid)  # 404 for unknown pages
         if not can_edit(c, u, sid):
             raise HTTPException(403, "Du har ikke ret til at skrive på denne side.")
-        h_ = c.execute("SELECT text FROM page_history WHERE id=? AND student_id=?", (hid, sid)).fetchone()
+        h_ = c.execute("SELECT * FROM page_history WHERE id=? AND student_id=?", (hid, sid)).fetchone()
         if not h_:
             raise HTTPException(404, "Ikke fundet.")
         c.execute("BEGIN IMMEDIATE")
         keep_history(c, sid)  # the text being replaced can be restored again, too
-        c.execute("UPDATE pages SET text=?, version=version+1, updated=?, updated_by=? WHERE student_id=?",
-                  (h_["text"], now(), u["id"], sid))
+        c.execute("""UPDATE pages SET text=?, blunder=COALESCE(?,blunder), ten_years=COALESCE(?,ten_years),
+            quotes=COALESCE(?,quotes), version=version+1, updated=?, updated_by=? WHERE student_id=?""",
+                  (h_["text"], h_["blunder"], h_["ten_years"], h_["quotes"], now(), u["id"], sid))
         return page_dict(c, u, sid)
 
 
@@ -725,7 +773,7 @@ def photo(uid: str, req: Request):
 def overview(req: Request):
     user(req, admin=True)
     with db() as c:
-        rows = c.execute("""SELECT s.uid id,s.name,s.cls,LENGTH(COALESCE(p.text,'')) chars,
+        rows = c.execute(f"""SELECT s.uid id,s.name,s.cls,{CHARS} chars,
             (SELECT COUNT(*) FROM page_photos f WHERE f.student_id=s.id) photos,
             (SELECT COUNT(*) FROM editors e WHERE e.student_id=s.id) editors, p.updated
             FROM students s LEFT JOIN pages p ON p.student_id=s.id WHERE s.cls!='admin' ORDER BY s.cls,s.name""").fetchall()
@@ -786,8 +834,8 @@ async def set_lock(req: Request):
 def admin_students(req: Request):
     user(req, admin=True)
     with db() as c:
-        rows = [dict(r) for r in c.execute("""SELECT s.id,s.uid,s.name,s.cls,s.admin,
-            LENGTH(COALESCE(p.text,'')) chars,
+        rows = [dict(r) for r in c.execute(f"""SELECT s.id,s.uid,s.name,s.cls,s.admin,
+            {CHARS} chars,
             (SELECT COUNT(*) FROM page_photos f WHERE f.student_id=s.id) photos,
             (SELECT COUNT(*) FROM editors e WHERE e.student_id=s.id) editors
             FROM students s LEFT JOIN pages p ON p.student_id=s.id ORDER BY s.cls,s.name""")]
@@ -985,8 +1033,8 @@ def export(req: Request):
     with db() as c, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         sheet = io.StringIO()
         w = csv.writer(sheet, delimiter=";")
-        w.writerow(["navn", "klasse", "tekst", "billeder", "skrevet_af", "sidst_rettet"])
-        rows = c.execute("""SELECT s.id,s.uid,s.name,s.cls,p.text,p.updated FROM students s JOIN pages p ON p.student_id=s.id
+        w.writerow(["navn", "klasse", "lidt_om", "pinlig_situation_stoerste_bommert", "om_ti_aar", "citater", "billeder", "skrevet_af", "sidst_rettet"])
+        rows = c.execute("""SELECT s.id,s.uid,s.name,s.cls,p.text,p.blunder,p.ten_years,p.quotes,p.updated FROM students s JOIN pages p ON p.student_id=s.id
             WHERE s.cls!='admin' ORDER BY s.cls,s.name""").fetchall()
         for r in rows:
             safe = re.sub(r"[^\w -]", "", r["name"]).strip() or "elev"
@@ -998,8 +1046,12 @@ def export(req: Request):
                 files.append(arc)
             eds = ", ".join(x[0] for x in c.execute(
                 "SELECT s.name FROM editors e JOIN students s ON s.id=e.editor_id WHERE e.student_id=? ORDER BY s.name", (r["id"],)))
-            z.writestr(f"{folder}/tekst.txt", f"{r['name']} ({r['cls']})\n\n{r['text']}\n")
-            w.writerow([r["name"], r["cls"], r["text"], " ".join(files), eds,
+            quotes = [f"»{q['q']}«" + (f" ({q['w']})" if q["w"] else "") for q in json.loads(r["quotes"] or "[]")]
+            parts = [("Lidt om", r["text"]), ("Pinlig situation / Største bommert", r["blunder"]),
+                     ("Om ti år", r["ten_years"]), ("Citater", "\n".join(quotes))]
+            z.writestr(f"{folder}/tekst.txt", f"{r['name']} ({r['cls']})\n" +
+                       "".join(f"\n{t.upper()}\n{v}\n" for t, v in parts if v))
+            w.writerow([r["name"], r["cls"], r["text"], r["blunder"], r["ten_years"], "\n".join(quotes), " ".join(files), eds,
                         time.strftime("%Y-%m-%d %H:%M", time.localtime(r["updated"])) if r["updated"] else ""])
         z.writestr("oversigt.csv", "\ufeff" + sheet.getvalue())
     buf.seek(0)
