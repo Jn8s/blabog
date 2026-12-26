@@ -117,17 +117,27 @@ function listView(){
   const i=document.getElementById("q");i.addEventListener("input",()=>{q=i.value;const p=i.selectionStart;listView();const j=document.getElementById("q");j.focus();j.setSelectionRange(p,p)});
 }
 const picsHTML=ps=>ps.length?`<div class="pics">${ps.map((p,i)=>`<button type="button" data-src="/api/photos/${esc(p)}" aria-label="Vis billede ${i+1}"><img src="/api/photos/${esc(p)}" alt="Billede ${i+1}" loading="lazy"></button>`).join("")}</div>`:"";
+const hasContent=p=>!!(p.text||p.blunder||p.ten_years||p.quotes.length||p.photos.length);
 function pageHTML(p){const fn=esc(first(p.student.name));
-  const body=p.text||p.photos.length?`<article class="msg">${p.text?`<p class="pagetext">${esc(p.text)}</p>`:""}${picsHTML(p.photos)}${p.updated?`<p class="meta">Sidst rettet ${fmt(p.updated)}${p.updated_by?" af "+esc(p.updated_by):""}</p>`:""}<div id="rx"></div></article>`:`<div class="empty">Der står ikke noget på ${fn}s side endnu.</div>`;
+  const sec=(t,x,c="")=>x?`<section class="msg part ${c}"><h3>${t}</h3><p class="pagetext">${esc(x)}</p></section>`:"";
+  const lidt=p.text||p.photos.length?`<section class="msg part"><h3>Lidt om ${fn}</h3>${p.text?`<p class="pagetext">${esc(p.text)}</p>`:""}${picsHTML(p.photos)}</section>`:"";
+  const two=p.blunder||p.ten_years?`<div class="duo">${sec("Pinlig situation / Største bommert",p.blunder,"soft")}${sec("Om ti år",p.ten_years,"blue")}</div>`:"";
+  const quotes=p.quotes.length?`<section class="msg part"><h3>Citater</h3><ul class="quotes">${p.quotes.map(c=>`<li><p>»${esc(c.q)}«</p>${c.w?`<small>${esc(c.w)}</small>`:""}</li>`).join("")}</ul></section>`:"";
+  const body=hasContent(p)?`<article>${lidt}${two}${quotes}<div id="rx"></div>${p.updated?`<p class="meta">Sidst rettet ${fmt(p.updated)}${p.updated_by?" af "+esc(p.updated_by):""}</p>`:""}</article>`:`<div class="empty">Der står ikke noget på ${fn}s side endnu.</div>`;
   return body+(p.editors?`<p class="note">Skriver på denne side: ${p.editors.length?p.editors.map(esc).join(", "):"ingen endnu"}${me.admin?" (ret under Redaktion)":""}</p>`:"")}
 function formHTML(p){const fn=esc(first(p.student.name));return `<form class="sheet" id="f" novalidate>
-  <label for="fText" class="sheet-l">${fn}s blåbogstekst <span>· én fælles tekst, som alle med rettigheder skriver i</span></label>
-  <textarea id="fText" class="bigtext" maxlength="6000">${esc(p.text)}</textarea>
-  <div class="sheet-bar"><span class="meta" style="margin:0">${p.updated?`Sidst gemt ${fmt(p.updated)}${p.updated_by?" af "+esc(p.updated_by):""}`:"Siden er tom. Begynd bare at skrive."}</span><span class="count" id="cnt" style="margin:0"></span></div><div id="rx"></div>
+  <label for="fText" class="sheet-l">Lidt om ${fn}</label><p class="hint" id="fTextH">Hvem er ${fn}, og hvad vil I huske? Alle med rettigheder skriver i den samme tekst.</p>
+  <textarea id="fText" class="bigtext" maxlength="6000" aria-describedby="fTextH">${esc(p.text)}</textarea><p class="count" id="cnt"></p>
+  <label for="fBl" class="sheet-l">Pinlig situation / Største bommert</label><p class="hint" id="fBlH">Vælg noget, ${fn} selv kan grine af. Ingen sårende historier.</p>
+  <textarea id="fBl" class="smalltext" maxlength="400" aria-describedby="fBlH">${esc(p.blunder)}</textarea><p class="count" id="cntBl"></p>
+  <label for="fTi" class="sheet-l">Om ti år</label><p class="hint" id="fTiH">Kun 1 til 2 sætninger: Hvor er ${fn} om ti år?</p>
+  <textarea id="fTi" class="smalltext" maxlength="200" aria-describedby="fTiH">${esc(p.ten_years)}</textarea><p class="count" id="cntTi"></p>
+  <fieldset class="qset"><legend class="sheet-l">Citater</legend><p class="hint">Ting, ${fn} har sagt. Skriv gerne, hvor eller hvornår det var.</p><div id="qs"></div><button class="btn ghost" type="button" id="qAdd">+ Tilføj citat</button></fieldset>
+  <div class="sheet-bar"><span class="meta" style="margin:0">${p.updated?`Sidst gemt ${fmt(p.updated)}${p.updated_by?" af "+esc(p.updated_by):""}`:"Siden er tom. Begynd bare at skrive."}</span></div><div id="rx"></div>
   <label>Billeder (valgfrit, højst 12)</label>${me.admin?"":`<p class="note" style="margin:0 0 8px">Du kan tilføje billeder. Gemte billeder kan kun udvalget slette.</p>`}<div class="drop" id="drop" role="button" tabindex="0">Træk billeder hertil eller <u>vælg filer</u><input type="file" id="file" accept="image/jpeg,image/png,image/webp" multiple></div><div class="thumbs" id="thumbs"></div>
   <label class="check"><input type="checkbox" id="fOk" ${p.photos.length?"checked":""}><span>Alle, der kan genkendes på billederne, har sagt ja til at være med i blåbogen, og jeg har selv taget billederne eller har fået lov af fotografen.</span></label>
   <label class="check"><input type="checkbox" id="fGdpr"><span>Jeg har læst <a href="#databeskyttelse" target="_blank">databeskyttelseserklæringen</a>, ved at alle, der er logget ind, kan læse siden (også ${fn}), og giver samtykke til, at teksten og billederne bruges til blåbogen.</span></label>
-  <button class="btn" type="submit" id="fSend" style="margin-top:18px">Gem teksten</button><div class="err" id="err" role="alert"></div>
+  <button class="btn" type="submit" id="fSend" style="margin-top:18px">Gem siden</button><div class="err" id="err" role="alert"></div>
   ${p.editors?`<p class="note">Skriver på denne side: ${p.editors.length?p.editors.map(esc).join(", "):"ingen endnu"}</p>`:""}</form>`}
 async function studentView(s){
   app.innerHTML=`<a class="back" href="#klasse-${esc(s.cls)}">← Tilbage til ${esc(gl(s.cls))}</a><div class="who">${av(s)}<div><h2>${esc(s.name)}</h2><p>${esc(gl(s.cls))}</p></div></div><div id="pv"><div class="empty">Henter ...</div></div>`;
@@ -141,10 +151,11 @@ async function studentView(s){
   const ab=document.getElementById("accB");if(ab)ab.addEventListener("click",()=>openAccess(s));
   drawReacts(p);
 }
+const histText=v=>[["Lidt om",v.text],["Pinlig situation / Største bommert",v.blunder],["Om ti år",v.ten_years],["Citater",v.quotes.map(c=>`»${c.q}«${c.w?` (${c.w})`:""}`).join("\n")]].filter(x=>x[1]).map(x=>x[0]+":\n"+x[1]).join("\n\n");
 async function historyList(s){
   const l=document.getElementById("histL");l.innerHTML=`<p class="note">Henter ...</p>`;
   let h;try{h=await api(`/api/admin/pages/${encodeURIComponent(s.id)}/history`)}catch(x){if(x.message!=="login")l.innerHTML=`<p class="err">${esc(x.message)}</p>`;return}
-  l.innerHTML=h.length?h.map(v=>`<div style="border-top:1px solid var(--line);padding:10px 0"><small style="color:var(--soft)">Udgave ${+v.version}${v.updated?" · "+esc(fmtT(v.updated)):""}${v.updated_by?" · "+esc(v.updated_by):""}</small><p style="white-space:pre-wrap;margin:6px 0">${esc(v.text)||`<i>(tom)</i>`}</p><button class="mini" type="button" data-hist="${+v.id}">Gendan denne udgave</button></div>`).join(""):`<p class="note">Der er ingen tidligere udgaver endnu.</p>`;
+  l.innerHTML=h.length?h.map(v=>`<div style="border-top:1px solid var(--line);padding:10px 0"><small style="color:var(--soft)">Udgave ${+v.version}${v.updated?" · "+esc(fmtT(v.updated)):""}${v.updated_by?" · "+esc(v.updated_by):""}</small><p style="white-space:pre-wrap;margin:6px 0">${esc(histText(v))||`<i>(tom)</i>`}</p><button class="mini" type="button" data-hist="${+v.id}">Gendan denne udgave</button></div>`).join(""):`<p class="note">Der er ingen tidligere udgaver endnu.</p>`;
   l.querySelectorAll("[data-hist]").forEach(b=>b.addEventListener("click",()=>{const he=document.getElementById("histE");he.textContent="";if(dirty){he.textContent="Gem eller fortryd dine ændringer først.";return}confirmDo("Gendan denne udgave?","Den nuværende tekst bliver erstattet. Den gemmes også som tidligere udgave, så du kan skifte tilbage.",async()=>{try{await api(`/api/admin/pages/${encodeURIComponent(s.id)}/history/${b.dataset.hist}/restore`,{method:"POST"});await load();studentView(s)}catch(x){if(x.message!=="login")he.textContent=x.message}},"Gendan")}));
 }
 function mineView(){
@@ -156,7 +167,13 @@ function bindForm(p,onDone){
   dirty=false;
   const keep=[...p.photos];const add=[];
   const f=document.getElementById("f"),t=document.getElementById("fText"),cnt=document.getElementById("cnt"),th=document.getElementById("thumbs"),drop=document.getElementById("drop"),file=document.getElementById("file"),err=document.getElementById("err"),send=document.getElementById("fSend");
-  const upd=()=>{cnt.textContent=t.value.length+" / 6000 tegn"};upd();t.addEventListener("input",()=>{dirty=true;upd()});
+  const bl=document.getElementById("fBl"),ti=document.getElementById("fTi"),qs=document.getElementById("qs"),qAdd=document.getElementById("qAdd");
+  [[t,cnt],[bl,document.getElementById("cntBl")],[ti,document.getElementById("cntTi")]].forEach(([el,out])=>{const upd=()=>{out.textContent=`${el.value.length} / ${el.maxLength} tegn`};upd();el.addEventListener("input",()=>{dirty=true;upd()})});
+  // quotes: one row each, read back from the inputs when saving
+  const qFull=()=>{qAdd.disabled=qs.children.length>=20};
+  const addQ=(c,focus)=>{const r=document.createElement("div");r.className="qrow";r.innerHTML=`<input type="text" class="qq" maxlength="200" placeholder="Citat" aria-label="Citat" value="${esc(c.q)}"><input type="text" class="qw" maxlength="60" placeholder="Hvor eller hvornår" aria-label="Hvor eller hvornår" value="${esc(c.w)}"><button type="button" aria-label="Fjern citat">×</button>`;
+    r.addEventListener("input",()=>{dirty=true});r.querySelector("button").addEventListener("click",()=>{r.remove();dirty=true;qFull();qAdd.focus()});r.addEventListener("keydown",e=>{if(e.key==="Enter"&&e.target.matches("input"))e.preventDefault()});qs.append(r);qFull();if(focus)r.querySelector("input").focus()};
+  p.quotes.forEach(c=>addQ(c));qAdd.addEventListener("click",()=>addQ({q:"",w:""},true));
   const drawT=()=>{th.innerHTML=keep.map((x,i)=>`<div><img src="/api/photos/${esc(x)}" alt="Billede ${i+1}">${me.admin?`<button type="button" data-k="${i}" aria-label="Fjern billede">×</button>`:""}</div>`).join("")+add.map((x,i)=>`<div><img src="${x.url}" alt="Nyt billede ${i+1}"><button type="button" data-a="${i}" aria-label="Fjern billede">×</button></div>`).join("");
     th.querySelectorAll("[data-k]").forEach(b=>b.addEventListener("click",()=>{keep.splice(+b.dataset.k,1);dirty=true;drawT()}));th.querySelectorAll("[data-a]").forEach(b=>b.addEventListener("click",()=>{URL.revokeObjectURL(add[+b.dataset.a].url);add.splice(+b.dataset.a,1);drawT()}))};drawT();
   const addFiles=fl=>{err.textContent="";for(const x of [...fl]){if(keep.length+add.length>=12){err.textContent="Højst 12 billeder pr. side.";break}if(!/^image\/(jpeg|png|webp)$/.test(x.type)){err.textContent="Kun JPG, PNG eller WebP.";continue}if(x.size>15e6){err.textContent="Et billede er større end 15 MB.";continue}add.push({file:x,url:URL.createObjectURL(x)});dirty=true}drawT()};
@@ -167,9 +184,9 @@ function bindForm(p,onDone){
   f.addEventListener("submit",async e=>{e.preventDefault();err.textContent="";const text=t.value.trim();
     if((keep.length||add.length)&&!f.fOk.checked){err.textContent="Bekræft, at alle på billederne har sagt ja.";return}
     if(!f.fGdpr.checked){err.textContent="Sæt kryds ved, at du har læst, hvordan dine data bruges.";return}
-    const fd=new FormData();fd.append("text",text);fd.append("version",p.version);fd.append("keep",JSON.stringify(keep));fd.append("consent_photos",f.fOk.checked?"1":"0");fd.append("consent_privacy","1");add.forEach(a=>fd.append("files",a.file));
+    const fd=new FormData();fd.append("text",text);fd.append("blunder",bl.value);fd.append("ten_years",ti.value);fd.append("quotes",JSON.stringify([...qs.children].map(r=>({q:r.querySelector(".qq").value,w:r.querySelector(".qw").value}))));fd.append("version",p.version);fd.append("keep",JSON.stringify(keep));fd.append("consent_photos",f.fOk.checked?"1":"0");fd.append("consent_privacy","1");add.forEach(a=>fd.append("files",a.file));
     send.disabled=true;send.textContent=add.length?"Sender billeder ...":"Gemmer ...";
-    try{await api("/api/pages/"+encodeURIComponent(p.student.id),{method:"PUT",body:fd});dirty=false;await load();await onDone()}catch(x){if(x.message!=="login"){err.textContent=x.message;send.disabled=false;send.textContent="Gem teksten"}}});
+    try{await api("/api/pages/"+encodeURIComponent(p.student.id),{method:"PUT",body:fd});dirty=false;await load();await onDone()}catch(x){if(x.message!=="login"){err.textContent=x.message;send.disabled=false;send.textContent="Gem siden"}}});
 }
 // First login of the main admin (and every upgrade): a new random code key + a new admin code before anything else.
 function keySetupView(){
@@ -241,7 +258,7 @@ document.getElementById("permSave").addEventListener("click",async()=>{try{await
 const RX=["❤️","😂","🥹","👏","🔥","🎓","🙌"];
 function drawReacts(p,open=false){
   const el=document.getElementById("rx");if(!el)return;
-  if(!p.text&&!p.photos.length){el.innerHTML="";return}
+  if(!hasContent(p)){el.innerHTML="";return}
   const tip=r=>r.names.length<=3?r.names.join(", "):`${r.names.slice(0,2).join(", ")} og ${r.names.length-2} andre`;
   el.innerHTML=`<div class="reacts" role="group" aria-label="Reaktioner">${p.reactions.map(r=>`<button class="rp${r.mine?" on":""}" type="button" data-rx="${esc(r.emoji)}" data-tip="${esc(r.emoji+" "+tip(r))}" aria-pressed="${r.mine}" aria-label="${esc(r.emoji)} ${r.count}">${esc(r.emoji)} <b>${+r.count}</b></button>`).join("")}<button class="rp add" type="button" id="rxAdd" aria-label="Tilføj reaktion" aria-expanded="${open}">＋</button>${open?`<div class="picker">${RX.map(e=>`<button type="button" data-rx="${e}" class="${p.reactions.some(r=>r.emoji===e&&r.mine)?"on":""}" aria-label="Reagér med ${e}">${e}</button>`).join("")}</div>`:""}</div>`;
   el.querySelectorAll("[data-rx]").forEach(b=>b.addEventListener("click",async e=>{e.preventDefault();try{const r=await api(`/api/pages/${encodeURIComponent(p.student.id)}/react`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({emoji:b.dataset.rx})});p.reactions=r.reactions;drawReacts(p)}catch(x){}}));

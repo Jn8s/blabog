@@ -414,3 +414,65 @@ def test_launch_gate_and_preview_link():
     past = "import app; from fastapi.testclient import TestClient\nr=TestClient(app.app).get('/'); print('under opbygning' in r.text)\n"
     out = subprocess.run([sys.executable, "-c", past], cwd=ROOT, env=env, capture_output=True, text=True)
     assert out.stdout.strip().endswith("False"), out.stderr + out.stdout
+
+
+# ---------- 1.10: four parts per page ----------
+def put_page(client, uid, **over):
+    data = {"text": "Lidt", "version": str(version_of(uid)), "keep": "[]", "consent_photos": "0", "consent_privacy": "1"}
+    return client.put(f"/api/pages/{uid}", data={**data, **over})
+
+
+@pytest.fixture()
+def fresh(admin):
+    return admin.post("/api/admin/students", json={"lines": "Fire Dele;24a"}).json()["created"][0]["id"]
+
+
+FULL = {"blunder": " Ups ", "ten_years": "Rig.", "quotes": '[{"q":"Hej","w":"I bussen"},{"q":" ","w":""},{"q":"Nå","w":""}]'}
+
+
+def test_parts_are_saved_and_exported(admin, fresh):
+    r = put_page(admin, fresh, **FULL)
+    assert r.status_code == 200, r.text
+    d = admin.get(f"/api/pages/{fresh}").json()
+    assert (d["text"], d["blunder"], d["ten_years"]) == ("Lidt", "Ups", "Rig.")
+    assert d["quotes"] == [{"q": "Hej", "w": "I bussen"}, {"q": "Nå", "w": ""}]
+    me = next(s for s in admin.get("/api/students").json() if s["id"] == fresh)
+    assert me["chars"] == len("LidtUpsRig.HejNå")
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(admin.get("/api/admin/export").content))
+    txt = z.read(next(n for n in z.namelist() if fresh[:8] in n and n.endswith("tekst.txt"))).decode()
+    assert "»Hej« (I bussen)" in txt and "OM TI ÅR\nRig." in txt
+
+
+def test_save_from_an_old_tab_keeps_the_new_parts(admin, fresh):
+    put_page(admin, fresh, **FULL)
+    d = put_page(admin, fresh, text="Ny").json()
+    assert d["text"] == "Ny" and d["blunder"] == "Ups" and len(d["quotes"]) == 2
+
+
+@pytest.mark.parametrize("bad", [{"blunder": "x" * 401}, {"ten_years": "x" * 201}, {"quotes": "nej"}, {"quotes": "[1]"},
+                                 {"quotes": '[{"q":"","w":"I bussen"}]'}, {"quotes": '[{"q":"%s"}]' % ("x" * 201)},
+                                 {"quotes": "[" + ",".join(['{"q":"a"}'] * 21) + "]"}])
+def test_part_limits(admin, fresh, bad):
+    assert put_page(admin, fresh, **bad).status_code == 400
+
+
+def test_restore_brings_all_parts_back_but_old_versions_keep_new_ones(admin, fresh):
+    put_page(admin, fresh, **FULL)
+    put_page(admin, fresh, text="", blunder="", ten_years="", quotes="[]")
+    hist = admin.get(f"/api/admin/pages/{fresh}/history").json()
+    assert hist[0]["quotes"][0]["q"] == "Hej"
+    d = admin.post(f"/api/admin/pages/{fresh}/history/{hist[0]['id']}/restore").json()
+    assert d["blunder"] == "Ups" and len(d["quotes"]) == 2
+    with blabog.db() as c:  # a version saved by 1.9 has NULL in the new columns
+        sid = blabog.sid_of(c, fresh)
+        hid = c.execute("INSERT INTO page_history(student_id,version,text) VALUES(?,0,'Gammel')", (sid,)).lastrowid
+    d = admin.post(f"/api/admin/pages/{fresh}/history/{hid}/restore").json()
+    assert d["text"] == "Gammel" and d["blunder"] == "Ups" and len(d["quotes"]) == 2
+
+
+def test_parts_need_write_permission(admin, fresh):
+    o = admin.post("/api/admin/students", json={"lines": "Uden Lov;24s"}).json()["created"][0]
+    c = TestClient(blabog.app)
+    c.post("/api/login", json={"code": o["code"]})
+    assert put_page(c, fresh, **FULL).status_code == 403

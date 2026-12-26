@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10 (four parts per page)
+- Every page now has four parts: "Lidt om", "Pinlig situation / Største bommert" (400 characters), "Om ti år" (1 to 2 sentences, 200 characters) and "Citater" (up to 20 quotes, each with an optional where/when). Empty parts are not shown.
+- The existing text of a page becomes "Lidt om"; nothing is lost. The database gets three new columns at the first start.
+- Rights, the lock, reactions and reports work as before and apply to the whole page.
+- Earlier versions and the export (`tekst.txt`, `oversigt.csv`) include all four parts. In `oversigt.csv` the column `tekst` is now `lidt_om`, followed by three new columns.
+- Restoring a version from before 1.10 leaves the three newer parts as they are.
+
 ## 1.9.3 (IPv6 visitors)
 - The inner Docker network has IPv6, so IPv6 visitors keep their own address. Before, Docker forwarded them through a helper process and the app saw all of them as one internal address, so they shared one login fail limit and one request limit.
 - Caddy reaches the app by its fixed IPv4 address and sends it exactly one address in `X-Forwarded-For` (`{client_ip}`); anything the client sent is dropped.
