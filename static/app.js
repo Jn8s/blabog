@@ -41,7 +41,7 @@ impressum:`<h2>Impressum und Kontakt</h2><p class="lead">Angaben gemäß § 5 DD
 // the footer texts (rules, who sees what) as a page of their own; the standard design links to it instead of showing them everywhere
 function rulesView(){app.innerHTML=`<article class="legal">${me?"":`<a class="back" href="#">← Til login</a>`}<h2>Regler og dine data</h2>${[...document.querySelectorAll("#info>div")].map(d=>{const b=d.querySelector("b").textContent;return `<h3>${esc(b)}</h3><p>${esc(d.textContent.slice(b.length))}</p>`}).join("")}</article>`;window.scrollTo(0,0)}
 const LEGALS=["impressum","datenskydd","databeskyttelse","regler"];
-// the privacy policy is not part of the code: the server reads it from its own legal/ folder (see README)
+// the privacy policy is not part of this file: the server reads it from legal/
 async function policy(k){
   if(!LEGAL[k]){
     const r=await fetch("/legal/"+k).catch(()=>null);

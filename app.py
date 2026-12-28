@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.13"
+VERSION = "1.13.1"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -1263,8 +1263,7 @@ def index():
     return HTMLResponse(_INDEX, headers={"Cache-Control": "no-cache"})
 
 
-# The privacy policy is not in the repository. The operator keeps it in legal/ next to the compose file (mounted
-# read-only): datenskydd.html (German) and databeskyttelse.html (Danish), HTML with the {{OPERATOR_...}} placeholders.
+# The privacy policy is kept in legal/ next to the compose file (mounted read-only): datenskydd.html (German) and databeskyttelse.html (Danish), HTML with the {{OPERATOR_...}} placeholders.
 LEGAL_DIR = Path(os.environ.get("LEGAL_DIR", "/legal"))
 LEGAL_FILES = ("datenskydd", "databeskyttelse")
 for _k in LEGAL_FILES:

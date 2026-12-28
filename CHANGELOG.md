@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.13.1 (privacy policy texts in legal/)
+- The corrected privacy policy (German and Danish, "Stand" 28 Dec 2026) is in `legal/`, with placeholders instead of the operator's details. The real details come only from `.env`.
+
 ## 1.13 (privacy policy outside the repository)
 - The privacy policy (German and Danish) is no longer in the code. The app reads it from `legal/` on the server, mounted read-only and ignored by git, and serves it at `/legal/datenskydd` and `/legal/databeskyttelse`. The files must be on the server **before** the update.
 - If a file is missing, the page shows a contact note and the log says so.
