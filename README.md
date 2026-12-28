@@ -27,7 +27,7 @@ Caddy gets and renews the certificate by itself. Only ports 80 and 443 (and 22 f
 
 ## Before launch (TODO for the operator)
 
-- [ ] Fill in the print shop in the privacy policy, section 5, in **both** languages (`static/index.html`, search for `Name der Druckerei, Ort`). Until then it shows as a yellow placeholder.
+- [ ] Name the print shop in the privacy policy, section 5, in **both** languages (`static/app.js`, search for `an eine Druckerei` and `til et trykkeri`) once it is chosen.
 - [ ] Make `.env` with `deploy/make-env.sh` and fill in the operator details.
 - [ ] Log in once as main admin to make the code key, and store the new admin code.
 - [ ] Go through `deploy/SERVER-HARDENING.md`.
