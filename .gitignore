@@ -1,6 +1,5 @@
 __pycache__/
 data/
-legal/
 backups/
 .env
 .env.*
