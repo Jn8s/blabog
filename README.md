@@ -27,7 +27,7 @@ Caddy gets and renews the certificate by itself. Only ports 80 and 443 (and 22 f
 
 ## Before launch (TODO for the operator)
 
-- [ ] Fill in the print shop in the privacy policy, section 5, in **both** languages (`static/index.html`, search for `Name der Druckerei, Ort`). Until then it shows as a yellow placeholder.
+- [ ] Put your own privacy policy in `legal/datenskydd.html` (German) and `legal/databeskyttelse.html` (Danish) next to the compose file. The folder is ignored by git. The files are HTML without `<html>`/`<body>`; `{{OPERATOR_NAME}}`, `{{OPERATOR_STREET}}`, `{{OPERATOR_CITY}}`, `{{OPERATOR_EMAIL}}` and `{{SCHOOL_NAME}}` are filled in from `.env`. Without them the site only shows a contact note.
 - [ ] Make `.env` with `deploy/make-env.sh` and fill in the operator details.
 - [ ] Log in once as main admin to make the code key, and store the new admin code.
 - [ ] Go through `deploy/SERVER-HARDENING.md`.
@@ -44,7 +44,7 @@ Caddy gets and renews the certificate by itself. Only ports 80 and 443 (and 22 f
 | `DOMAIN` | HTTPS setup (`docker-compose.prod.yml`) |
 | `BLABOG_PORT`, `COOKIE_SECURE` | local setup (`docker-compose.yml`) |
 
-The legal texts in `static/index.html` were written for one German school project. Have them checked before you use them for your own site.
+The Impressum in `static/app.js` was written for one German school project. Have it checked before you use it for your own site. The privacy policy is not included.
 
 ## Backups
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13 (privacy policy outside the repository)
+- The privacy policy (German and Danish) is no longer in the code. The app reads it from `legal/` on the server, mounted read-only and ignored by git, and serves it at `/legal/datenskydd` and `/legal/databeskyttelse`. The files must be on the server **before** the update.
+- If a file is missing, the page shows a contact note and the log says so.
+
 ## 1.12 (opening in early January, login page without class names)
 - The login page no longer names the classes, the same as the waiting page.
 - The "under construction" page and the API message say "i starten af januar 2027" instead of 1 January. The opening itself still follows `LAUNCH_AT` in `.env`.

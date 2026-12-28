@@ -8,6 +8,7 @@ services:
       - "${BLABOG_PORT:-8080}:8000"
     volumes:
       - ./data:/data
+      - ./legal:/legal:ro  # privacy policy texts, not in the repository (see README)
     environment:
       - COOKIE_SECURE=${COOKIE_SECURE:-0}
       - BLABOG_SECRET=${BLABOG_SECRET:-}

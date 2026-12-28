@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.12"
+VERSION = "1.13"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -1261,6 +1261,25 @@ _INDEX = _INDEX.replace("{{SITE_JSON}}", _SITE_JSON)
 @app.get("/index.html", include_in_schema=False)
 def index():
     return HTMLResponse(_INDEX, headers={"Cache-Control": "no-cache"})
+
+
+# The privacy policy is not in the repository. The operator keeps it in legal/ next to the compose file (mounted
+# read-only): datenskydd.html (German) and databeskyttelse.html (Danish), HTML with the {{OPERATOR_...}} placeholders.
+LEGAL_DIR = Path(os.environ.get("LEGAL_DIR", "/legal"))
+LEGAL_FILES = ("datenskydd", "databeskyttelse")
+for _k in LEGAL_FILES:
+    if not (LEGAL_DIR / f"{_k}.html").is_file():
+        print(f"*** {LEGAL_DIR / (_k + '.html')} is missing: the site has no privacy policy in this language ***", flush=True)
+
+
+@app.get("/legal/{name}", include_in_schema=False)
+def legal_text(name: str):
+    if name not in LEGAL_FILES or not (LEGAL_DIR / f"{name}.html").is_file():
+        raise HTTPException(404, "Ikke fundet.")
+    t = (LEGAL_DIR / f"{name}.html").read_text(encoding="utf-8")
+    for k, v in SITE.items():
+        t = t.replace("{{" + k + "}}", html.escape(v))
+    return HTMLResponse(t, headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")
