@@ -9,6 +9,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./data:/data
+      - ./legal:/legal:ro  # privacy policy texts, not in the repository (see README)
     environment:
       - COOKIE_SECURE=1
       - BLABOG_SECRET=${BLABOG_SECRET:-}

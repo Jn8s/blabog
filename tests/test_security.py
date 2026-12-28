@@ -477,3 +477,16 @@ def test_parts_need_write_permission(admin, fresh):
     c = TestClient(blabog.app)
     c.post("/api/login", json={"code": o["code"]})
     assert put_page(c, fresh, **FULL).status_code == 403
+
+
+def test_privacy_policy_comes_from_the_server_folder(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import app as a
+    monkeypatch.setattr(a, "LEGAL_DIR", tmp_path)
+    monkeypatch.setitem(a.SITE, "OPERATOR_NAME", "A <b>")
+    c = TestClient(a.app)
+    assert c.get("/legal/datenskydd").status_code == 404
+    (tmp_path / "datenskydd.html").write_text("<h2>Test</h2>{{OPERATOR_NAME}}", encoding="utf-8")
+    assert c.get("/legal/datenskydd").text == "<h2>Test</h2>A &lt;b&gt;"
+    assert c.get("/legal/databeskyttelse").status_code == 404
+    assert c.get("/legal/secret").status_code == 404
