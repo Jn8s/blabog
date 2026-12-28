@@ -1,12 +1,5 @@
 # Changelog
 
-## 1.12.1 (privacy policy matches the site again)
-Privacy policy, German and Danish, "Stand" 28 Dec 2026:
-- Section 3 names the four parts of a page (since 1.10), says that the uploader and time of each photo are stored, and covers emails to the operator (mailbox at STRATO). It no longer says that consents in general are stored; what is stored is the photo confirmation.
-- Section 4: asking for a code also covers that others write about you on your page.
-- Section 5: the yellow print shop placeholder is gone. The text says a print shop gets names, classes, texts and photos and will be named once chosen.
-- Section 8 lists everything that is deleted. Section 9: a text about you is removed on request, the same as a photo.
-
 ## 1.12 (opening in early January, login page without class names)
 - The login page no longer names the classes, the same as the waiting page.
 - The "under construction" page and the API message say "i starten af januar 2027" instead of 1 January. The opening itself still follows `LAUNCH_AT` in `.env`.
