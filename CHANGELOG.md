@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.13.2 (print shop named)
+- Section 5 of the privacy policy (German and Danish, "Stand" 30 Dec 2026) names the print shop, FLYERALARM GmbH in Würzburg.
+
 ## 1.13.1 (privacy policy texts in legal/)
 - The corrected privacy policy (German and Danish, "Stand" 28 Dec 2026) is in `legal/`, with placeholders instead of the operator's details. The real details come only from `.env`.
 
