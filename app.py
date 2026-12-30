@@ -17,7 +17,7 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, UploadFile as StarletteUploadFile
 
-VERSION = "1.13.1"
+VERSION = "1.14"
 REACTIONS = ["❤️", "😂", "🥹", "👏", "🔥", "🎓", "🙌"]
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 PHOTOS = DATA / "photos"
@@ -314,11 +314,19 @@ def user(req: Request, admin=False, key_setup_ok=False):
     if not r:
         raise HTTPException(401, "Log ind igen.")
     if admin and not r["admin"]:
-        raise HTTPException(403, "Kun for redaktionen.")
+        raise HTTPException(403, "Kun for administratorer.")
     if admin and KEYS["ver"] == 0 and not key_setup_ok:
-        # fresh install or upgrade: nothing in Redaktion works until the main admin has made a new code key
+        # fresh install or upgrade: nothing in the Dashboard works until the main admin has made a new code key
         raise HTTPException(428, "Hovedadministratoren skal først lave en ny nøgle (vises ved næste login).")
     return dict(r)
+
+
+def main_admin_only(u, detail="Kun hovedadministratoren kan gøre det."):
+    if u["cls"] != "admin":
+        raise HTTPException(403, detail)
+
+
+ADMIN_ACCOUNT = "Kun hovedadministratoren kan ændre en anden admins konto."
 
 
 async def json_body(req: Request):
@@ -871,7 +879,8 @@ async def set_permissions(uid: str, req: Request):
 
 @app.put("/api/admin/students/{uid}/admin")
 async def set_admin(uid: str, req: Request):
-    u = user(req, admin=True)
+    """Only the main admin gives and takes away admin rights; promoted admins can't."""
+    main_admin_only(user(req, admin=True), "Kun hovedadministratoren kan give og fjerne admin-rettigheder.")
     make = bool((await json_body(req)).get("admin"))
     with db() as c:
         r = c.execute("SELECT id,cls FROM students WHERE uid=?", (uid,)).fetchone()
@@ -879,8 +888,6 @@ async def set_admin(uid: str, req: Request):
             raise HTTPException(404, "Ikke fundet.")
         if r["cls"] == "admin":
             raise HTTPException(400, "Hovedadministratoren kan ikke ændres.")
-        if not make and r["id"] == u["id"]:
-            raise HTTPException(400, "Du kan ikke fjerne dine egne admin-rettigheder.")
         c.execute("UPDATE students SET admin=? WHERE id=?", (1 if make else 0, r["id"]))
     return {"ok": True, "admin": make}
 
@@ -911,12 +918,14 @@ async def add_students(req: Request):
 
 @app.post("/api/admin/students/{uid}/reset")
 def reset_code(uid: str, req: Request):
-    user(req, admin=True)
+    u = user(req, admin=True)
     code = new_code()
     with db() as c:
-        r = c.execute("SELECT id,name,cls FROM students WHERE uid=?", (uid,)).fetchone()
+        r = c.execute("SELECT id,name,cls,admin FROM students WHERE uid=?", (uid,)).fetchone()
         if not r or r["cls"] == "admin":
             raise HTTPException(404, "Ikke fundet.")
+        if r["admin"] and r["id"] != u["id"]:  # a new code would hand that admin account to whoever holds the code
+            main_admin_only(u, ADMIN_ACCOUNT)
         c.execute("UPDATE students SET code_hash=?, key_ver=? WHERE id=?", (h(code), KEYS["ver"], r["id"]))
         c.execute("DELETE FROM sessions WHERE student_id=?", (r["id"],))
     return {"name": r["name"], "cls": r["cls"], "code": code}
@@ -927,8 +936,7 @@ def new_admin_code(req: Request):
     """'Ny admin-kode': the main admin gives itself a new 12-character code, shown once. The old code (the one
     printed in the log at the first start) stops working, and the main admin's other sessions end."""
     u = user(req, admin=True)
-    if u["cls"] != "admin":
-        raise HTTPException(403, "Kun hovedadministratoren kan gøre det.")
+    main_admin_only(u)
     code = new_code(3)
     t = hashlib.sha256(req.cookies.get(COOKIE, "").encode()).hexdigest()
     with db() as c:
@@ -959,10 +967,9 @@ async def rotate_key(req: Request):
     """'Ny nøgle': a fresh random code key (256 bits from secrets.token_bytes). The main admin gets a new code at the
     same time (the first-admin code from the log stops working), and its other sessions end. Everybody else keeps
     their code: it is moved to the new key at their next login. Only one old key is kept, so if people are still on
-    the previous old key, the call needs {"force": true} and their codes stop working (Redaktion can give new ones)."""
+    the previous old key, the call needs {"force": true} and their codes stop working (the Dashboard can give new ones)."""
     u = user(req, admin=True, key_setup_ok=True)
-    if u["cls"] != "admin":
-        raise HTTPException(403, "Kun hovedadministratoren kan gøre det.")
+    main_admin_only(u)
     body = await json_body(req)
     global KEYS
     with db() as c:
@@ -990,8 +997,7 @@ async def rotate_key(req: Request):
 def forget_old_key(req: Request):
     """Drop the old code key for good. Codes still stored under it (and 1.5's unkeyed hashes) stop working."""
     u = user(req, admin=True)
-    if u["cls"] != "admin":
-        raise HTTPException(403, "Kun hovedadministratoren kan gøre det.")
+    main_admin_only(u)
     global KEYS
     if KEYS.get("old"):
         KEYS = {**KEYS, "old": None}
@@ -1014,12 +1020,14 @@ def reset_main_admin():
 def delete_student(uid: str, req: Request):
     u = user(req, admin=True)
     with db() as c:
-        r = c.execute("SELECT id,cls FROM students WHERE uid=?", (uid,)).fetchone()
+        r = c.execute("SELECT id,cls,admin FROM students WHERE uid=?", (uid,)).fetchone()
         if not r or r["cls"] == "admin":
             raise HTTPException(404, "Ikke fundet.")
         sid = r["id"]
         if sid == u["id"]:
             raise HTTPException(400, "Du kan ikke slette dig selv.")
+        if r["admin"]:
+            main_admin_only(u, ADMIN_ACCOUNT)
         drop_files(c, "student_id=?", (sid,))
         c.execute("DELETE FROM students WHERE id=?", (sid,))
         c.execute("DELETE FROM settings WHERE key=?", (f"inbox_seen_{sid}",))

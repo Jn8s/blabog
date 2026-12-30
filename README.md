@@ -13,7 +13,7 @@ docker compose up -d --build
 docker logs blabog-web | grep "admin login code"   # first admin code, also in data/admin-code.txt
 ```
 
-Open http://localhost:8080 and log in with the admin code. At this first login Blåbog makes a new random **code key** (256 bits, stored in `data/code-key.json`) and gives you a new 16-character admin code, shown once: store it in your password manager. Redaktion stays closed until that is done. The code from the log and `data/admin-code.txt` stop working (the file is deleted). The old log line stays in `docker logs` until the container is recreated (`docker compose up -d --force-recreate`), but it is useless by then. Under **Redaktion → Tilføj deltagere** paste participants as `Navn;klasse`, one per line. `examples/participants.txt` has made-up example names to try it out. Classes are set in `CLASSES` at the top of `app.py`.
+Open http://localhost:8080 and log in with the admin code. At this first login Blåbog makes a new random **code key** (256 bits, stored in `data/code-key.json`) and gives you a new 16-character admin code, shown once: store it in your password manager. Dashboard stays closed until that is done. The code from the log and `data/admin-code.txt` stop working (the file is deleted). The old log line stays in `docker logs` until the container is recreated (`docker compose up -d --force-recreate`), but it is useless by then. Under **Dashboard → Tilføj deltagere** paste participants as `Navn;klasse`, one per line. `examples/participants.txt` has made-up example names to try it out. Classes are set in `CLASSES` at the top of `app.py`.
 
 ## Run it on a server with HTTPS
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.14 (only the main admin manages admins, Dashboard)
+- Only the main admin can give and take away admin rights. The server refuses it for promoted admins, and their buttons are gone.
+- Promoted admins can no longer delete another admin or make a new login code for one. They can still make a new code for themselves and do everything else as before.
+- "Redaktion" is now called "Dashboard". Old `#redaktion` links still work.
+
+## 1.13.2 (print shop named)
+- Section 5 of the privacy policy (German and Danish, "Stand" 30 Dec 2026) names the print shop, FLYERALARM GmbH in Würzburg.
+
 ## 1.13.1 (privacy policy texts in legal/)
 - The corrected privacy policy (German and Danish, "Stand" 28 Dec 2026) is in `legal/`, with placeholders instead of the operator's details. The real details come only from `.env`.
 
