@@ -304,7 +304,7 @@ def test_weak_secret_refuses_start():
 
 
 def test_fresh_install_forces_key_change():
-    """First admin login: Redaktion is closed (428) until the main admin makes a new key; the code from the log and
+    """First admin login: Dashboard is closed (428) until the main admin makes a new key; the code from the log and
     data/admin-code.txt stop working; the key file is private; a second start keeps the key."""
     d = tempfile.mkdtemp(prefix="blabog-fresh-")
     script = (
@@ -490,3 +490,27 @@ def test_privacy_policy_comes_from_the_server_folder(tmp_path, monkeypatch):
     assert c.get("/legal/datenskydd").text == "<h2>Test</h2>A &lt;b&gt;"
     assert c.get("/legal/databeskyttelse").status_code == 404
     assert c.get("/legal/secret").status_code == 404
+
+
+def test_only_the_main_admin_manages_admins(admin):
+    a, b, s = admin.post("/api/admin/students", json={"lines": "Admin To;24a\nAdmin Tre;24s\nElev Fire;24x"}).json()["created"]
+    url = lambda p, end="": f"/api/admin/students/{p['id']}{end}"
+    for p in (a, b):
+        assert admin.put(url(p, "/admin"), json={"admin": True}).status_code == 200
+    c = TestClient(blabog.app)
+    assert c.post("/api/login", json={"code": a["code"]}).status_code == 200
+    assert c.put(url(s, "/admin"), json={"admin": True}).status_code == 403
+    assert c.put(url(b, "/admin"), json={"admin": False}).status_code == 403
+    assert c.put(url(a, "/admin"), json={"admin": False}).status_code == 403
+    assert c.post(url(b, "/reset")).status_code == 403
+    assert c.delete(url(b)).status_code == 403
+    is_admin = {x["id"]: bool(x["admin"]) for x in c.get("/api/admin/students").json()}
+    assert is_admin[a["id"]] and is_admin[b["id"]] and not is_admin[s["id"]]
+    # everything else still works for a promoted admin, a new code for itself included
+    assert c.put(url(s, "/permissions"), json={"can_edit": [b["id"]]}).status_code == 200
+    assert c.post(url(s, "/reset")).status_code == 200
+    assert c.delete(url(s)).status_code == 200
+    assert c.post(url(a, "/reset")).status_code == 200
+    # the main admin can take the rights away and delete an admin
+    assert admin.put(url(b, "/admin"), json={"admin": False}).status_code == 200
+    assert admin.delete(url(a)).status_code == 200

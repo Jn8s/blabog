@@ -40,4 +40,4 @@ Everything else inbound: blocked. Hetzner filters large network floods (DDoS) fo
 - Check the port scan from another network: only 22, 80, 443 answer (`nmap -Pn <server-ip>`).
 
 ## 6. When the yearbook is printed
-"Slet alt" in Redaktion, then delete the server (Hetzner deletes its disk), the backups and the age key.
+"Slet alt" in Dashboard, then delete the server (Hetzner deletes its disk), the backups and the age key.
